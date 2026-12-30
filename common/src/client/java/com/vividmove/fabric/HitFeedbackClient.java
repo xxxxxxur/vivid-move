@@ -120,7 +120,8 @@ public final class HitFeedbackClient {
         boolean heavySmash = type == AttackType.SMASH
                 && AnimationRuleSet.matches("mace", attacker instanceof net.minecraft.world.entity.LivingEntity living
                 ? living.getMainHandItem() : net.minecraft.world.item.ItemStack.EMPTY);
-        REACTIONS.put(targetId, new Reaction(type, suppliedSpeed, animationTicks(), heavySmash));
+        REACTIONS.put(targetId, new Reaction(type, suppliedSpeed, animationTicks(), heavySmash,
+                target instanceof net.minecraft.world.entity.Mob));
         if (sameSwing && attacker instanceof net.minecraft.client.player.AbstractClientPlayer player) {
             var swing = VividMoveAnimations.localAttack(player);
             float resistance = 1;
@@ -339,12 +340,12 @@ public final class HitFeedbackClient {
         if (previous != null) for (DetectedPose pose : previous) undo(pose.part, pose.delta);
     }
 
-    /** Associates 1.21.11's deferred render state with its live entity. */
+    /** Associates a deferred render state with its live entity. */
     public static void bindRenderState(Object renderState, int entityId) {
         if (renderState != null) RENDER_STATE_ENTITIES.put(renderState, entityId);
     }
 
-    /** Reapplies limb feedback after 1.21.11's deferred setupAnim call. */
+    /** Reapplies limb feedback after the deferred setupAnim call. */
     public static void applyFinalModel(Object renderState, Object model) {
         Integer entityId = RENDER_STATE_ENTITIES.get(renderState);
         if (entityId == null || model == null) return;
@@ -453,7 +454,7 @@ public final class HitFeedbackClient {
         float age = (float) ((animationTicks() - reaction.startedAtTicks) / 20.0);
         if (age >= DURATION_SECONDS) { REACTIONS.remove(id); return BoneDelta.ZERO; }
         float progress = age / DURATION_SECONDS;
-        float curve = reactionCurve(progress);
+        float curve = reactionCurve(progress, reaction.mob, BoneRole.BODY);
         float amount = curve * influence * reaction.speed * AMPLITUDE_MULTIPLIER
                 * VividMoveClientConfig.hitFeedbackStrength();
         return switch (reaction.type) {
@@ -569,7 +570,7 @@ public final class HitFeedbackClient {
         float age = (float) ((animationTicks() - reaction.startedAtTicks) / 20.0);
         if (age >= KNOCKBACK_DURATION_SECONDS) { KNOCKBACK_REACTIONS.remove(id); return BoneDelta.ZERO; }
         float progress = age / KNOCKBACK_DURATION_SECONDS;
-        float curve = reactionCurve(progress);
+        float curve = reactionCurve(progress, reaction.mob, BoneRole.BODY);
         float amount = curve * influence * knockbackStrength(id, reaction)
                 * VividMoveClientConfig.knockbackFeedbackStrength();
         return new BoneDelta(reaction.side * 5.2F * amount, 0, -2.8F * amount,
@@ -581,7 +582,8 @@ public final class HitFeedbackClient {
         if (reaction == null) return BoneDelta.ZERO;
         float age = (float) ((animationTicks() - reaction.startedAtTicks) / 20.0);
         if (age < 0.0F || age >= KNOCKBACK_DURATION_SECONDS) return BoneDelta.ZERO;
-        float a = reactionCurve(age / KNOCKBACK_DURATION_SECONDS) * knockbackStrength(id, reaction)
+        float a = reactionCurve(age / KNOCKBACK_DURATION_SECONDS, reaction.mob, bone)
+                * knockbackStrength(id, reaction)
                 * VividMoveClientConfig.knockbackFeedbackStrength() * boneResponse(bone);
         float side = reaction.side;
         return switch (bone) {
@@ -605,7 +607,7 @@ public final class HitFeedbackClient {
         if (reaction == null) return BoneDelta.ZERO;
         float age = (float) ((animationTicks() - reaction.startedAtTicks) / 20.0);
         if (age < 0.0F || age >= DURATION_SECONDS) return BoneDelta.ZERO;
-        float a = reactionCurve(age / DURATION_SECONDS) * reaction.speed * 0.62F
+        float a = reactionCurve(age / DURATION_SECONDS, reaction.mob, bone) * reaction.speed * 0.62F
                 * VividMoveClientConfig.hitFeedbackStrength() * boneResponse(bone);
         return switch (reaction.type) {
             case SMASH -> switch (bone) {
@@ -683,8 +685,25 @@ public final class HitFeedbackClient {
         return contactPulse(age, 2.5F) - .22F * contactPulse(age - 2.5F, 2.25F);
     }
 
-    private static float reactionCurve(float progress) {
-        return contactPulse(progress * 8, 5.2F) - 0.105F * contactPulse(progress * 8 - 5.2F, 2.8F);
+    private static float reactionCurve(float progress, boolean mob, BoneRole bone) {
+        if (!mob) {
+            return contactPulse(progress * 8, 5.2F) - 0.105F * contactPulse(progress * 8 - 5.2F, 2.8F);
+        }
+        // Let the torso take the hit first. Keep the pose readable through the
+        // initial knockback, then let the extremities settle before hurtTime ends.
+        float lag = switch (bone) {
+            case BODY -> 0;
+            case HEAD -> 0.06F;
+            case LEFT_ARM, RIGHT_ARM -> 0.10F;
+            case LEFT_LEG, RIGHT_LEG -> 0.04F;
+        };
+        float t = (progress - lag) / (1 - lag);
+        if (t <= 0 || t >= 1) return 0;
+        if (t >= 0.82F) return -0.08F * contactPulse(t - 0.82F, 0.18F);
+        float rise = Math.min(1, t / 0.16F);
+        float recovery = Math.min(1, (0.82F - t) / 0.48F);
+        float weight = Math.min(rise, recovery);
+        return weight * weight * (3 - 2 * weight) * (1 - 0.12F * t);
     }
 
     public static void tick() {
@@ -741,7 +760,8 @@ public final class HitFeedbackClient {
             float strength = Math.clamp((float) speed * 2.4F, 0.55F, 1.85F);
             // The weapon supplies the hit direction. Keep only a small velocity
             // follow-through when both notifications describe the same impact.
-            KNOCKBACK_REACTIONS.put(entity.getId(), new KnockbackReaction(side, strength, animationTicks()));
+            KNOCKBACK_REACTIONS.put(entity.getId(), new KnockbackReaction(side, strength, animationTicks(),
+                    living instanceof net.minecraft.world.entity.Mob));
         }
         java.util.Set<Integer> present = new java.util.HashSet<>();
         for (Entity entity : client.level.entitiesForRendering()) present.add(entity.getId());
@@ -762,8 +782,8 @@ public final class HitFeedbackClient {
     private record PendingHit(net.minecraft.world.entity.LivingEntity target, VividMoveAnimations.ActiveAttack swing,
                               Vec3 offset, AttackType type, boolean critical, boolean mace, boolean thrust,
                               int hurtTime, long started) {}
-    private record Reaction(AttackType type,float speed,double startedAtTicks,boolean heavySmash) {}
-    private record KnockbackReaction(float side,float strength,double startedAtTicks) {}
+    private record Reaction(AttackType type, float speed, double startedAtTicks, boolean heavySmash, boolean mob) {}
+    private record KnockbackReaction(float side, float strength, double startedAtTicks, boolean mob) {}
     private record BoneDelta(float px,float py,float pz,float rx,float ry,float rz) {
         private static final BoneDelta ZERO=new BoneDelta(0,0,0,0,0,0);
     }

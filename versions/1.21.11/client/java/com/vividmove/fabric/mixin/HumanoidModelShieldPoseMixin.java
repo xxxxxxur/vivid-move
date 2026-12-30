@@ -17,6 +17,16 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class HumanoidModelShieldPoseMixin {
     @Unique private boolean vividMove$smoothShieldPose;
 
+    // Vanilla twists the chest and displaces both shoulders before PAL applies the attack.
+    @Inject(method = "setupAttackAnimation", at = @At("HEAD"), cancellable = true)
+    private void vividMove$skipVanillaSwing(HumanoidRenderState state, CallbackInfo ci) {
+        if (state instanceof AvatarRenderState avatar
+                && vividMove$player(avatar) instanceof AbstractClientPlayer player
+                && VividMoveAnimations.replacesVanillaSwing(player)) {
+            ci.cancel();
+        }
+    }
+
     @Inject(method = {"poseRightArm", "poseLeftArm"}, at = @At("HEAD"))
     private void vividMove$beginArmPose(HumanoidRenderState state, CallbackInfo ci) {
         vividMove$smoothShieldPose = state instanceof AvatarRenderState avatar

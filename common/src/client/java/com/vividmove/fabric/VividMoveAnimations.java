@@ -1,6 +1,7 @@
 package com.vividmove.fabric;
 
 import com.vividmove.VividMove;
+import com.vividmove.fabric.GroundFooting.Step;
 import com.zigythebird.playeranim.animation.PlayerAnimationController;
 import com.zigythebird.playeranim.animation.PlayerAnimResources;
 import com.zigythebird.playeranim.api.PlayerAnimationAccess;
@@ -30,6 +31,7 @@ import java.util.Map;
 public final class VividMoveAnimations {
     private static final int ATTACK_FADE_IN_TICKS = 2;
     private static final int CHAIN_ATTACK_FADE_IN_TICKS = 2;
+    private static final int RETURN_CUT_WINDOW_TICKS = 12;
     private static final int SLASH_RECOVERY_TICKS = 4;
     private static final int ATTACK_FADE_OUT_TICKS = 8;
     // The shortest tool clips can advance from more than one tick remaining to
@@ -180,11 +182,48 @@ public final class VividMoveAnimations {
         return ResourceLocation.fromNamespaceAndPath(VividMove.MOD_ID, path);
     }
 
+    // Match the passing pose and the end of follow-through in the default pack.
+    // Gameplay hit detection and charge timing are independent of this visual clock.
+    private enum StrikeTiming {
+        PUNCH(2, 3.2F, 5.6F, 0.68F),
+        CUT(2.5F, 4.4F, 7.6F, 1),
+        SWEEP(2.5F, 7, 17, 1.08F),
+        HEAVY(3.2F, 5.6F, 9.8F, 1.12F),
+        CUSTOM(3.1F, Float.POSITIVE_INFINITY, 0, 0);
+
+        final float contactTick;
+        final float returnTick;
+        final float guardTick;
+        final float stepSize;
+
+        StrikeTiming(float contactTick, float returnTick, float guardTick, float stepSize) {
+            this.contactTick = contactTick;
+            this.returnTick = returnTick;
+            this.guardTick = guardTick;
+            this.stepSize = stepSize;
+        }
+
+        static StrikeTiming forClip(ResourceLocation animation) {
+            if (!VividMove.MOD_ID.equals(animation.getNamespace())) return CUSTOM;
+            String path = animation.getPath();
+            if (path.equals("slash_1") || path.equals("slash_2")
+                    || path.equals("sword_chain_slash_1") || path.equals("sword_chain_slash_2")) return SWEEP;
+            if (path.equals("punch") || path.startsWith("punch_")) return PUNCH;
+            if (path.startsWith("axe_") || path.startsWith("pickaxe_") || path.startsWith("mace_")) return HEAVY;
+            if (isSwordSweep(animation) || path.equals("upper") || path.equals("smash") || path.equals("thrust")
+                    || path.startsWith("shovel_") || path.startsWith("hoe_") || path.startsWith("trident_")) return CUT;
+            return CUSTOM;
+        }
+    }
+
     private static int attackFadeInTicks(ResourceLocation animation, boolean chained) {
-        int baseTicks = animation.getPath().endsWith("upper") ? 4 : ATTACK_FADE_IN_TICKS;
-        if (isSwordSweep(animation)) baseTicks = 1;
-        return chained ? CHAIN_ATTACK_FADE_IN_TICKS
-                : baseTicks + VividMoveClientConfig.animationFadeInExtraTicks();
+        if (chained) return CHAIN_ATTACK_FADE_IN_TICKS;
+        // The wind-up is part of the clip; a long crossfade would hide it.
+        int baseTicks = 1;
+        if (StrikeTiming.forClip(animation) == StrikeTiming.CUSTOM && !isSwordSweep(animation)) {
+            baseTicks = animation.getPath().endsWith("upper") ? 4 : ATTACK_FADE_IN_TICKS;
+        }
+        return baseTicks + VividMoveClientConfig.animationFadeInExtraTicks();
     }
 
     private static boolean isSwordSweep(ResourceLocation animation) {
@@ -600,10 +639,10 @@ public final class VividMoveAnimations {
     // the swing must not replace the clip or rewind the hand.
     private static boolean canReturnCut(ActiveAttack previous) {
         // A blocked weapon rebounds towards the initial guard. Only a sweep
-        // that travelled through contact can flow into the shorter return cut.
+        // that travelled through contact can flow into a return cut.
         return previous != null && isSwordSweep(previous.playbackAnimation)
                 && !previous.shieldContact && previous.released
-                && previous.ageTicks >= 3 && previous.ageTicks <= 12;
+                && previous.ageTicks >= 3 && previous.ageTicks <= RETURN_CUT_WINDOW_TICKS;
     }
 
     private static ResourceLocation attackVariant(AbstractClientPlayer player, MovementState state,
@@ -659,12 +698,19 @@ public final class VividMoveAnimations {
         MovementState state = stateFor(player);
         state.placeTicks = 0;
         state.bowReleaseTicks = 0;
-        boolean chained = ACTIVE.containsKey(player.getId());
+        ActiveAttack previous = ACTIVE.get(player.getId());
+        boolean chained = previous != null;
         ResourceLocation variant = attackVariant(player, state, animation);
         ActiveAttack active = new ActiveAttack(animation, variant, freezeTick, range, arcDegrees, maxTargets);
         // A chained attack needs enough time for the outgoing authored pose to
         // remain readable. First attacks retain their normal short pickup.
         active.chained = chained;
+        if (chained) {
+            active.initialUppercutLift = uppercutWeight(previous, state.renderPartialTick);
+            active.initialStance = previous.stance;
+            active.startFront = previous.front;
+            active.startBack = previous.back;
+        }
         active.fadeInTicks = attackFadeInTicks(active.playbackAnimation, chained);
         ResourceLocation playbackAnimation = active.playbackAnimation;
         var layer = PlayerAnimationAccess.getPlayerAnimationLayer(player, CONTROLLER);
@@ -752,15 +798,16 @@ public final class VividMoveAnimations {
             active.ageTicks++;
             var layer = PlayerAnimationAccess.getPlayerAnimationLayer(clientPlayer, CONTROLLER);
             if (layer instanceof PlayerAnimationController controller) {
+                if (!active.fadeOutStarted) active.playbackTick = controller.getAnimationTicks();
                 if (!active.released && active.chargeSpeed != null
-                        && controller.getAnimationTicks() >= active.freezeTick) {
+                        && active.playbackTick >= active.freezeTick) {
                     active.chargeSpeed.speed = 0.0F;
                 }
                 // Begin fading while the final pose still exists. Adding a fade after STOPPED has no pose to blend.
                 var animation = controller.getCurrentAnimationInstance();
                 boolean stopped = animation == null || !controller.isActive();
                 float remainingTicks = animation == null ? 0.0F
-                        : animation.length() - controller.getAnimationTicks();
+                        : animation.length() - active.playbackTick;
                 float fadeSourceLead = attackFadeSourceLeadTicks(active.playbackAnimation);
                 if (active.released && !active.fadeOutStarted
                         && (stopped || remainingTicks <= fadeSourceLead)) {
@@ -2771,6 +2818,17 @@ public final class VividMoveAnimations {
         }
         double time = player.tickCount + (double) partialTick;
         if (idle) {
+            ActiveAttack attack = ACTIVE.get(player.getId());
+            if (attack != null && attack.timing != StrikeTiming.CUSTOM && !attack.fadeOutStarted
+                    && !(state.finishingStride && state.poseBlendTicks < state.poseBlendDurationTicks)
+                    && heldItemMask(player) == AnimationMask.NONE) {
+                var layer = PlayerAnimationAccess.getPlayerAnimationLayer(player, CONTROLLER);
+                if (layer instanceof PlayerAnimationController controller && controller.isActive()) {
+                    attack.stepIntoStrike(player, state.footing, frame, leftLeg, rightLeg,
+                            controller.getAnimationTicks(), partialTick);
+                    return;
+                }
+            }
             // Settle into the authored stance before pinning both feet. Release only
             // the lifted leg when the idle turn solver takes a step.
             if (state.poseBlendTicks < state.poseBlendDurationTicks) {
@@ -3036,7 +3094,10 @@ public final class VividMoveAnimations {
             float turn = net.minecraft.util.Mth.lerp(partialTick, state.previousUpperBodyTurnYaw, state.upperBodyTurnYaw);
             yawDegrees = GroundMotion.chestYaw(look, twist, turn, stride, focus);
             ActiveAttack attack = ACTIVE.get(player.getId());
-            if (attack != null) yawDegrees += attack.chestTwist;
+            if (attack != null) {
+                yawDegrees += attack.chestTwist;
+                pitchDegrees += attack.chestPitch;
+            }
             float bank = -turn * 0.16F * (1 - stride) * (1 - focus);
             GroundMotion.moveChest(body, head, leftArm, rightArm, groundLoad(state, partialTick),
                     pitchDegrees, yawDegrees, freeArms, bank);
@@ -3148,9 +3209,6 @@ public final class VividMoveAnimations {
         // Every view-controlled pose uses a final-facing quaternion target.
         // Local Euler components are allowed to look unusual near a rotated
         // body, but they are never used as the definition of the pitch limit.
-        ActiveAttack activeHeadAttack = ACTIVE.get(player.getId());
-        boolean uppercutHead = activeHeadAttack != null
-                && activeHeadAttack.playbackAnimation.getPath().endsWith("upper");
         boolean aimingHead = state != null && (bowPose(state.actionAnimation) || state.crossbowHolding);
         if (state != null && (CRAWL.equals(state.animation) || state.crawlExit)) {
             // Vanilla rotates the whole dry swimming pose to horizontal. Keep the face forward
@@ -3220,7 +3278,7 @@ public final class VividMoveAnimations {
             }
             return;
         }
-        if (state != null && (aimingHead || uppercutHead)) {
+        if (aimingHead) {
             var aimBody = manager.get3DTransform(
                     new com.zigythebird.playeranimcore.bones.PlayerAnimBone("body"));
             float bodyX = aimBody == null ? 0.0F : aimBody.getRotX();
@@ -3229,15 +3287,13 @@ public final class VividMoveAnimations {
             float tilt = net.minecraft.util.Mth.lerp(partialTick,
                     state.previousAimHeadTilt, state.aimHeadTilt);
             float aimingViewPitch = bowPose(state.actionAnimation) ? limitedViewPitch
-                    : aimingHead ? net.minecraft.util.Mth.clamp(
-                    viewPitch, AIM_HEAD_BACKWARD_DEGREES, AIM_HEAD_FORWARD_DEGREES)
-                    : limitedViewPitch;
+                    : net.minecraft.util.Mth.clamp(viewPitch, AIM_HEAD_BACKWARD_DEGREES, AIM_HEAD_FORWARD_DEGREES);
             float weight = Math.max(viewWeight, 0.01F);
             Quaternionf parent = new Quaternionf().rotateZYX(bodyZ, bodyY, bodyX);
             Quaternionf desired = new Quaternionf()
                     .rotateY((float) Math.toRadians(relativeViewYaw))
                     .rotateX((float) Math.toRadians(aimingViewPitch))
-                    .rotateZ((float) Math.toRadians(aimingHead ? -AIM_HEAD_ROLL_DEGREES * tilt : 0.0F));
+                    .rotateZ((float) Math.toRadians(-AIM_HEAD_ROLL_DEGREES * tilt));
             Quaternionf local = new Quaternionf(parent).conjugate().mul(desired).normalize();
             Quaternionf displayed = new Quaternionf().rotateZYX(head.z, head.y, head.x);
             displayed.slerp(local, net.minecraft.util.Mth.clamp(weight, 0.0F, 1.0F)).normalize();
@@ -3473,6 +3529,17 @@ public final class VividMoveAnimations {
     }
 
     public static ActiveAttack localAttack(AbstractClientPlayer player) { return ACTIVE.get(player.getId()); }
+
+    public static boolean replacesVanillaSwing(AbstractClientPlayer player) {
+        if (!ACTIVE.containsKey(player.getId()) || player.swingingArm == net.minecraft.world.InteractionHand.OFF_HAND
+                || !playerAnimationsEnabled(player) || heldItemMask(player) != AnimationMask.NONE
+                || hasHigherPriorityAnimation(player)) return false;
+
+        // An attack can be tracked even if a resource pack omitted its clip.
+        var layer = PlayerAnimationAccess.getPlayerAnimationLayer(player, CONTROLLER);
+        return layer instanceof PlayerAnimationController controller && controller.isActive();
+    }
+
     public static int drawTrailRevision(AbstractClientPlayer player, net.minecraft.world.InteractionHand hand) {
         MovementState state = MOVEMENT.get(player.getId());
         return hand == net.minecraft.world.InteractionHand.MAIN_HAND && !ACTIVE.containsKey(player.getId())
@@ -3578,12 +3645,17 @@ public final class VividMoveAnimations {
     }
 
     static float uppercutWeight(ActiveAttack attack, float partialTick) {
-        if (attack == null || !attack.playbackAnimation.getPath().endsWith("upper")) return 0;
+        if (attack == null) return 0;
+        boolean uppercut = attack.playbackAnimation.getPath().endsWith("upper");
+        if (!uppercut && attack.initialUppercutLift == 0) return 0;
         float elapsed = Math.max(0, attack.ageTicks - 1 + partialTick);
-        float fadeIn = sineEase(Math.min(1, elapsed / attack.fadeInTicks));
+        // The legs rise more gradually than the weapon, even with a one-tick pickup.
+        float fadeIn = sineEase(Math.min(1, elapsed / Math.max(4, attack.fadeInTicks)));
         float remaining = attack.fadeOutStarted
-                ? Math.min(1, (attack.fadeTicksRemaining + 1 - partialTick) / ATTACK_FADE_OUT_TICKS) : 1;
-        return fadeIn * sineEase(Math.max(0, remaining));
+                ? Math.min(1, (attack.fadeTicksRemaining + 1 - partialTick) / attack.recoveryTicks) : 1;
+        // A replacement attack starts at the displayed height, even mid-recovery.
+        float lift = net.minecraft.util.Mth.lerp(fadeIn, attack.initialUppercutLift, uppercut ? 1.0F : 0.0F);
+        return lift * sineEase(Math.max(0, remaining));
     }
 
     /** PAL supplies the limb pivots, while vanilla still supplies the torso and head.
@@ -3597,8 +3669,23 @@ public final class VividMoveAnimations {
         body.xRot += 0.36F * crouch - 0.5F * vanilla;
         body.y += 0.25F * crouch - 3.2F * vanilla;
         body.z -= 1.25F * crouch;
-        if (!VividMoveClientConfig.palHeadCompatibility()) head.y += 4.2F * (crouch - vanilla);
-        head.y -= 3.35F * crouch;
+        MovementState state = MOVEMENT.get(player.getId());
+        boolean groundPose = state != null && !state.ambientIdleActive
+                && (IDLE.equals(state.animation) || isWalkAnimation(state.animation));
+        if (groundPose && !hasUpperBodyAnimation(player, state) && isWalkAnimation(state.animation)) {
+            // PAL may inherit vanilla's crouched shoulder or supply a walk offset.
+            // Seat both shoulders on the same chest before the view rotation.
+            leftArm.y = net.minecraft.util.Mth.lerp(crouch, leftArm.y, 2.0F);
+            rightArm.y = net.minecraft.util.Mth.lerp(crouch, rightArm.y, 2.0F);
+        }
+        if (groundPose && (state.actionAnimation == null || NEUTRAL.equals(state.actionAnimation))) {
+            // Ground clips leave the neck to vanilla. Its binary offset can disappear
+            // when PAL takes over the head during attack pickup or recovery.
+            head.y = 0.85F * crouch;
+        } else {
+            if (!VividMoveClientConfig.palHeadCompatibility()) head.y += 4.2F * (crouch - vanilla);
+            head.y -= 3.35F * crouch;
+        }
         head.z -= 1.25F * crouch;
 
         // The renderer already lowers the whole model by two pixels. Bring the
@@ -3686,6 +3773,8 @@ public final class VividMoveAnimations {
         // Keep the original clip identity for server confirmation even when the rendered clip is replaced.
         private final ResourceLocation animation;
         private final ResourceLocation playbackAnimation;
+        private final StrikeTiming timing;
+        private float playbackTick;
         private float range;
         private float arcDegrees;
         private int maxTargets;
@@ -3699,11 +3788,59 @@ public final class VividMoveAnimations {
         private boolean chained;
         private boolean critical, sweeping, criticalStopPlayed;
         private float chestTwist;
+        private float chestPitch;
+        private float initialStance, stance;
+        private float initialUppercutLift;
+        private Step startFront = Step.FRONT, startBack = Step.BACK;
+        private Step front = Step.FRONT, back = Step.BACK;
         private double contactTick = Double.NaN;
         private float recoilPitch, recoilRoll;
         private float resistance, contactDuration;
         private boolean shieldContact;
         private BonePose contactPose;
+
+        private void stepIntoStrike(AbstractClientPlayer player, GroundFooting footing, GroundFooting.Frame frame,
+                                    ModelPart left, ModelPart right, float tick, float partialTick) {
+            float plant = sineEase(Math.clamp(tick / (timing.contactTick * 0.82F), 0, 1));
+            float collectTick = timing == StrikeTiming.SWEEP ? RETURN_CUT_WINDOW_TICKS : timing.returnTick;
+            float collect = sineEase(Math.clamp((tick - collectTick)
+                    / (timing.guardTick - collectTick), 0, 1));
+            stance = net.minecraft.util.Mth.lerp(plant, initialStance, timing.stepSize) * (1 - collect);
+            String clip = playbackAnimation.getPath();
+            boolean cutLeft = clip.endsWith("slash_1");
+            boolean toolSweep = (timing == StrikeTiming.HEAVY || timing == StrikeTiming.CUT)
+                    && !isSwordSweep(playbackAnimation) && (cutLeft || clip.endsWith("slash_2"));
+            if (timing == StrikeTiming.SWEEP || toolSweep) {
+                // Step into the cut, then let the unloaded foot catch up. A return cut
+                // starts at the displayed contacts, even if the last step was interrupted.
+                Step lead = cutLeft ? Step.FRONT_LEFT : Step.FRONT_RIGHT;
+                Step rear = cutLeft ? Step.BACK_LEFT : Step.BACK_RIGHT;
+                if (clip.startsWith("pickaxe_") || clip.startsWith("mace_")) {
+                    // Brace a descending head with a wider, shorter base.
+                    lead = cutLeft ? Step.BRACE_LEFT : Step.BRACE_RIGHT;
+                    rear = cutLeft ? Step.SUPPORT_LEFT : Step.SUPPORT_RIGHT;
+                } else if (clip.startsWith("trident_") || clip.startsWith("shovel_")) {
+                    lead = cutLeft ? Step.REACH_LEFT : Step.REACH_RIGHT;
+                }
+                float plantTick = timing.contactTick * 0.9F;
+                float drive = tick / plantTick;
+                float follow = (tick - plantTick) / (toolSweep ? timing.returnTick - plantTick : 3);
+                front = startFront.towards(lead, cutLeft ? drive : follow, cutLeft ? 1.65F : 1.1F);
+                back = startBack.towards(rear, cutLeft ? follow : drive, cutLeft ? 1.1F : 1.45F);
+                // Recover one foot at a time, finishing at this clip's guard pose.
+                float halfReturn = (timing.guardTick - collectTick) * 0.5F;
+                front = front.towards(Step.FRONT, (tick - collectTick) / halfReturn, 1.15F);
+                back = back.towards(Step.BACK, (tick - collectTick - halfReturn) / halfReturn, 0.7F);
+            } else {
+                float lift = 4 * plant * (1 - plant) * Math.max(0, timing.stepSize - initialStance)
+                        + 2.6F * collect * (1 - collect);
+                float width = 2 + 1.65F * stance;
+                front = new Step(width, 6.2F * stance, lift, 0);
+                back = new Step(-width, -2.8F * stance, 0, 0);
+            }
+            boolean leadLeft = player.getMainArm() == net.minecraft.world.entity.HumanoidArm.RIGHT;
+            footing.strike(frame, left, right, effectiveRendererBodyYaw(player, partialTick), leadLeft, stance, front, back);
+        }
 
         void prepareVanillaEffects(boolean critical, boolean sweeping) {
             this.critical = critical;
@@ -3732,8 +3869,7 @@ public final class VividMoveAnimations {
 
         boolean contact(com.vividmove.combat.AttackType type, double now, boolean blocked, float material) {
             if (!Double.isNaN(contactTick) || fadeOutStarted) return false;
-            float strikeTick = playbackAnimation.getPath().startsWith("punch") ? 2.35F : 3.1F;
-            contactTick = now + Math.max(0, strikeTick - ageTicks);
+            contactTick = now + Math.max(0, timing.contactTick - playbackTick);
             shieldContact = blocked;
             resistance = blocked ? 1.65F : material;
             contactDuration = 2.2F + 1.4F * resistance;
@@ -3786,7 +3922,10 @@ public final class VividMoveAnimations {
                              float range, float arcDegrees, int maxTargets) {
             this.animation = animation;
             this.playbackAnimation = VividMoveClientConfig.enableSimpleAttackAnimation() ? SIMPLE_ATTACK : variant;
-            this.recoveryTicks = isSwordSweep(playbackAnimation) ? SLASH_RECOVERY_TICKS : ATTACK_FADE_OUT_TICKS;
+            this.timing = StrikeTiming.forClip(playbackAnimation);
+            // Authored clips already return to guard. Only blend the guard into locomotion.
+            if (timing != StrikeTiming.CUSTOM) this.recoveryTicks = playbackAnimation.getPath().endsWith("upper") ? 3 : 2;
+            else this.recoveryTicks = isSwordSweep(playbackAnimation) ? SLASH_RECOVERY_TICKS : ATTACK_FADE_OUT_TICKS;
             this.freezeTick = freezeTick;
             this.range = range;
             this.arcDegrees = arcDegrees;
@@ -3797,7 +3936,13 @@ public final class VividMoveAnimations {
         public float range() { return range; }
         public float arcDegrees() { return arcDegrees; }
         public int maxTargets() { return maxTargets; }
-        public boolean emitsSwordTrail() { return released && (!VividMoveClientConfig.swordTrailTransitionDisable() || !fadeOutStarted); }
+        public boolean emitsSwordTrail() {
+            if (!released) return false;
+            if (timing == StrikeTiming.CUSTOM) {
+                return !VividMoveClientConfig.swordTrailTransitionDisable() || !fadeOutStarted;
+            }
+            return !fadeOutStarted && playbackTick >= timing.contactTick - 1.5F && playbackTick < timing.returnTick;
+        }
     }
 
     private enum MovementDirection {
@@ -4161,9 +4306,27 @@ public final class VividMoveAnimations {
                         float travel = net.minecraft.util.Mth.lerp(state.renderPartialTick,
                                 state.previousStrideWeight, state.strideWeight);
                         float weight = attackRootWeight(attack.playbackAnimation.getPath(), travel);
+                        if (attack.playbackAnimation.getPath().endsWith("upper")) {
+                            // The crouch curve already lifts the player. Keep the walking
+                            // support height instead of stacking a second, faster lift.
+                            float crouch = net.minecraft.util.Mth.lerp(state.renderPartialTick,
+                                    state.previousCrouchWeight, state.crouchWeight);
+                            transformed.setPosY(net.minecraft.util.Mth.lerp(crouch, transformed.getPosY(), base.posY));
+                        }
                         float turn = (float) Math.toDegrees(transformed.getRotY() - base.rotY);
                         attack.chestTwist = Math.clamp(net.minecraft.util.Mth.wrapDegrees(turn)
                                 * (1 - weight) * 0.58F, -19, 19);
+                        attack.chestPitch = 0;
+                        if (attack.timing != StrikeTiming.CUSTOM && !SimulatedLegIkClient.stepping(player)) {
+                            // Turn around the waist, not the soles. Keep the stride's existing root blend.
+                            float planted = 1 - travel;
+                            float twist = net.minecraft.util.Mth.wrapDegrees(turn) * planted * 0.62F;
+                            float lean = (transformed.getRotX() - base.rotX) * planted * 0.78F;
+                            attack.chestTwist += twist * weight;
+                            attack.chestPitch = (float) Math.toDegrees(lean) * weight;
+                            transformed.setRotY(transformed.getRotY() - (float) Math.toRadians(twist));
+                            transformed.setRotX(transformed.getRotX() - lean);
+                        }
                         base.lerpTo(BonePose.from(transformed), weight).applyTo(transformed);
                     }
                 }
@@ -4513,8 +4676,14 @@ public final class VividMoveAnimations {
                             transformed.setRotZ(transformed.getRotZ() * scale);
                             transformed.setPosZ(transformed.getPosZ() * scale);
                         }
-                        case "left_arm", "right_arm" ->
-                                transformed.setRotX(transformed.getRotX() * (1 - 0.54F * crouch));
+                        case "left_arm", "right_arm" -> {
+                            float swing = 1 - 0.54F * crouch;
+                            transformed.setRotX(transformed.getRotX() * swing);
+                            transformed.setRotY(transformed.getRotY() * swing);
+                            transformed.setRotZ(transformed.getRotZ() * swing);
+                            transformed.setPosX(transformed.getPosX() * swing);
+                            transformed.setPosZ(transformed.getPosZ() * swing);
+                        }
                         case "body" -> {
                             transformed.setRotZ(transformed.getRotZ() * (1 - 0.55F * crouch));
                             transformed.setPosY(transformed.getPosY() * (1 - 0.45F * crouch));

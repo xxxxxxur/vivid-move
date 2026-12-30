@@ -115,6 +115,43 @@ public final class GroundFooting {
         apply(frame, time, leftLeg, rightLeg, left.turnHold(lift), right.turnHold(-lift));
     }
 
+    /** Facing-relative pixels, with toe turn in degrees. Mirror only when placing the feet. */
+    record Step(float side, float forward, float lift, float turn) {
+        static final Step FRONT = new Step(2, 0, 0, 0);
+        static final Step BACK = new Step(-2, 0, 0, 0);
+        static final Step FRONT_LEFT = new Step(5.35F, 6.1F, 0, -14);
+        static final Step BACK_LEFT = new Step(-2.6F, -3.4F, 0, -5);
+        static final Step FRONT_RIGHT = new Step(2.35F, 4.8F, 0, 6);
+        static final Step BACK_RIGHT = new Step(-5.3F, -1.1F, 0, 12);
+        static final Step BRACE_LEFT = new Step(5.8F, 4.6F, 0, -12);
+        static final Step BRACE_RIGHT = new Step(3.6F, 3.8F, 0, 4);
+        static final Step SUPPORT_LEFT = new Step(-3.8F, -3.2F, 0, -4);
+        static final Step SUPPORT_RIGHT = new Step(-5.8F, -2.4F, 0, 14);
+        static final Step REACH_LEFT = new Step(4.4F, 7.3F, 0, -9);
+        static final Step REACH_RIGHT = new Step(2.6F, 6.3F, 0, 5);
+
+        Step towards(Step end, float progress, float height) {
+            if (progress <= 0) return this;
+            if (progress >= 1) return end;
+            float t = smooth(progress);
+            float arc = 4 * t * (1 - t);
+            return new Step(side + (end.side - side) * t, forward + (end.forward - forward) * t,
+                    lift * (1 - t) + height * arc, turn + (end.turn - turn) * t);
+        }
+    }
+
+    /** Keep the targets in the facing frame, not on the rotating hips. */
+    void strike(Frame frame, ModelPart leftLeg, ModelPart rightLeg, float yawDegrees,
+                boolean leadLeft, float stance, Step front, Step back) {
+        reset();
+        if (frame.worldToModel == null) return;
+        float yaw = (float) Math.toRadians(yawDegrees);
+        float cos = (float) Math.cos(yaw), sin = (float) Math.sin(yaw);
+        float mirror = leadLeft ? 1 : -1;
+        left.place(frame, leftLeg, cos, sin, leadLeft ? front : back, mirror, stance);
+        right.place(frame, rightLeg, cos, sin, leadLeft ? back : front, mirror, stance);
+    }
+
     void endStop() {
         if (stopping) {
             // Low frame rates may skip the end of the lift. Never pin the collected
@@ -221,7 +258,22 @@ public final class GroundFooting {
             z = displayedZ;
         }
 
+        void place(Frame frame, ModelPart leg, float cos, float sin, Step step, float mirror, float stance) {
+            if (SimulatedLegIkClient.hasFootCorrection(leg)) return;
+            float side = step.side * mirror;
+            x = frame.x + (side * cos - step.forward * sin) / 16;
+            z = frame.z + (side * sin + step.forward * cos) / 16;
+            planted = true;
+            apply(frame, leg, Math.min(1, stance * 3), (float) Math.toRadians(step.turn * mirror));
+            planted = false;
+            if (step.lift > 0) SimulatedLegIkClient.addVerticalCorrection(leg, -step.lift);
+        }
+
         void apply(Frame frame, ModelPart leg, float weight) {
+            apply(frame, leg, weight, 0);
+        }
+
+        void apply(Frame frame, ModelPart leg, float weight, float turn) {
             if (weight <= 0 || SimulatedLegIkClient.hasFootCorrection(leg)) {
                 planted = false;
                 return;
@@ -242,7 +294,7 @@ public final class GroundFooting {
             }
 
             double dx = x - currentX, dz = z - currentZ;
-            if (dx * dx + dz * dz < 1e-12) return;
+            if (dx * dx + dz * dz < 1e-12 && turn == 0) return;
             // Bound the distance from the hip, not the difference from the authored
             // foot. On a reversal the two poses may be on opposite sides of the hip.
             // Intersect the world vertical with the leg sphere in model space to
@@ -267,7 +319,8 @@ public final class GroundFooting {
             displayedX += applied.x;
             displayedZ += applied.z;
             if (outOfReach) keepDisplayedPoint();
-            SimulatedLegIkClient.applyFootRotation(leg, correction.mul(rotation));
+            // Twist along the leg after aiming it, without moving its contact point.
+            SimulatedLegIkClient.applyFootRotation(leg, correction.mul(rotation).rotateY(turn));
         }
     }
 }
