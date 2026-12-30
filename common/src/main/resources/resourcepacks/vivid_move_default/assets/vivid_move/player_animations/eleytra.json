@@ -1,0 +1,36 @@
+{
+	"format_version": "1.8.0",
+	"animations": {
+		"eleytra": {
+			"loop": true,
+			"animation_length": 1.3333,
+			"bones": {
+				"head": {
+					"rotation": {
+						"vector": [-67.5, 0, 0]
+					}
+				},
+				"rightArm": {
+					"rotation": {
+						"vector": [0, 0, 10]
+					}
+				},
+				"leftArm": {
+					"rotation": {
+						"vector": [0, 0, -10]
+					}
+				},
+				"leftLeg": {
+					"rotation": {
+						"vector": [-0.0425, 0.6518, -7.4718]
+					}
+				},
+				"rightLeg": {
+					"rotation": {
+						"vector": [0, 0, 7.5]
+					}
+				}
+			}
+		}
+	}
+}

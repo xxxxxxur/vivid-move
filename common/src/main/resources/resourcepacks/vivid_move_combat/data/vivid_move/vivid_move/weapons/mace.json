@@ -1,0 +1,11 @@
+{
+  "item": "minecraft:mace",
+  "default_attack_attribute": "blunt",
+  "attacks": {
+    "thrust": "vivid_move:mace_thrust",
+    "uppercut": "vivid_move:mace_uppercut",
+    "smash": "vivid_move:mace_smash",
+    "sweep_left": "vivid_move:mace_slash_left",
+    "sweep_right": "vivid_move:mace_slash_right"
+  }
+}

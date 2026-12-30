@@ -1,0 +1,30 @@
+pluginManagement {
+    // 26.4 ships LWJGL 3.4.3-mojang, which older Loom versions try to parse as numeric.
+    resolutionStrategy.eachPlugin {
+        if (requested.id.id == 'dev.architectury.loom' && settings.providers.gradleProperty('target_mc').orNull == '26.4') {
+            useVersion('1.17.495')
+        }
+    }
+    repositories {
+        maven { url = 'https://maven.fabricmc.net/' }
+        maven { url = 'https://maven.neoforged.net/releases/' }
+        maven { url = 'https://maven.architectury.dev/' }
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'vivid-move'
+
+// Architectury Loom reads this during plugin application, before build.gradle
+// gets a chance to configure the selected dependency set.
+def selectedLoader = providers.gradleProperty('target_loader').orElse('fabric').get()
+def selectedMinecraft = providers.gradleProperty('target_mc').orElse('1.21.1').get()
+gradle.beforeProject { project ->
+    project.extensions.extraProperties.set('loom.platform', selectedLoader)
+    // Minecraft 26.x ships unobfuscated, so Loom must create its no-remap
+    // configuration graph before the main plugin is applied.
+    if (selectedMinecraft in ['26.2', '26.3', '26.4']) {
+        project.extensions.extraProperties.set('fabric.loom.disableObfuscation', 'true')
+    }
+}

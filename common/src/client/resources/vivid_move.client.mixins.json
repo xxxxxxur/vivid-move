@@ -1,0 +1,57 @@
+{
+  "required": true,
+  "package": "com.vividmove.fabric.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "MinecraftAttackMixin",
+    "WorldMotionMixin",
+    "PotRemovalMixin",
+    "ChestJoinMixin",
+    "DroppedItemPoseMixin",
+    "ArrowImpactParticleMixin",
+    "ProjectileRenderDelayMixin",
+    "ItemPickupAnimationMixin",
+    "MouseHandlerMixin",
+    "CameraFreeLookMixin",
+    "EntityFreeLookTurnMixin",
+    "HttpTextureSkinMixin",
+    "PlayerRendererEyeLayerMixin",
+    "SkinCustomizationScreenMixin",
+    "PunchyArmRendererMixin",
+    "PunchyPlayerModelMixin",
+    "HumanoidModelShieldPoseMixin",
+    "ItemInHandLayerMixin",
+    "SwordTrailHandMixin",
+    "SwordTrailItemMixin",
+    "SwordTrailBufferMixin",
+    "TridentTrailMixin",
+    "SwordTrailSpriteAccessor",
+    "SwordTrailReloadMixin",
+    "FishingHookRendererMixin",
+    "ItemInHandRendererFishingMixin",
+    "LivingEntityRendererHeadMixin",
+    "PlayerModelFinalPoseMixin",
+    "ModelPartHeadRotationMixin",
+    "GameRendererHitFeedbackMixin",
+    "GameRendererElytraFovMixin",
+    "LivingEntityBlockedFeedbackMixin"
+    ,"LocalPlayerDropMixin"
+    ,"ClientPacketListenerTeleportMixin"
+    ,"QuadrupedModelAccessor"
+    ,"ModelPartChildrenAccessor"
+    ,"HumanoidArmorEquipAnimationMixin",
+    "MiningBlockRenderMixin",
+    "ModelBlockRendererMiningMixin",
+    "RenderChunkRegionMiningMixin",
+    "SodiumWorldSliceMiningMixin",
+    "SodiumWorldSliceBlockPosMiningMixin",
+    "BoatPlacementAnimationMixin",
+    "ModernBoatPlacementAnimationMixin",
+    "MinecartPlacementAnimationMixin",
+    "LevelRendererInvoker",
+    "MultiPlayerGameModeUseMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -1,0 +1,15 @@
+{
+	"format_version": "1.8.0",
+	"animations": {
+		"horn": {
+			"loop": true,
+			"bones": {
+				"rightArm": {
+					"rotation": {
+						"vector": [-113.3829, -36.3875, 8.4064]
+					}
+				}
+			}
+		}
+	}
+}

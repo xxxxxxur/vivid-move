@@ -1,0 +1,11 @@
+{
+  "tag": "#minecraft:swords",
+  "default_attack_attribute": "slash",
+  "attacks": {
+    "thrust": "vivid_move:sword_thrust",
+    "uppercut": "vivid_move:sword_uppercut",
+    "smash": "vivid_move:sword_smash",
+    "sweep_left": "vivid_move:sword_slash_left",
+    "sweep_right": "vivid_move:sword_slash_right"
+  }
+}

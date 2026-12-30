@@ -1,0 +1,11 @@
+{
+  "item": "minecraft:trident",
+  "default_attack_attribute": "slash",
+  "attacks": {
+    "thrust": "vivid_move:trident_thrust",
+    "uppercut": "vivid_move:trident_uppercut",
+    "smash": "vivid_move:trident_forward_smash",
+    "sweep_left": "vivid_move:trident_slash_left",
+    "sweep_right": "vivid_move:trident_slash_right"
+  }
+}

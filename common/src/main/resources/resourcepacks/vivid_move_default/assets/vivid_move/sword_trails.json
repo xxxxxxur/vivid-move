@@ -1,0 +1,10 @@
+{
+  "defaults": {
+    "enabled": true,
+    "color": "edge",
+    "alpha": 1.0,
+    "lifetime_ticks": 4.0,
+    "fade": true
+  },
+  "items": {}
+}

@@ -1,0 +1,13 @@
+{
+  "required": false,
+  "package": "com.vividmove.fabric.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "client": [
+    "BloodiedLivingEntityRendererMixin",
+    "BloodiedItemRendererMixin",
+    "HumanoidArmorLayerMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

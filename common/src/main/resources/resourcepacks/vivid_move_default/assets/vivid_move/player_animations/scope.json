@@ -1,0 +1,15 @@
+{
+	"format_version": "1.8.0",
+	"animations": {
+		"scope": {
+			"loop": true,
+			"bones": {
+				"rightArm": {
+					"rotation": {
+						"vector": [-118.3001, -26.9463, 13.7123]
+					}
+				}
+			}
+		}
+	}
+}

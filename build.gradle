@@ -1,0 +1,1041 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
+plugins {
+    // 1.21.11 Fabric API ships ClassTweakers in Mojang's official namespace.
+    // Architectury Loom 1.13 assumes every dependency widener starts in
+    // intermediary and fails during configuration before sources can compile.
+    id 'dev.architectury.loom' version '1.17.491'
+    id 'maven-publish'
+}
+
+def supportedMinecraft = ['1.20.1', '1.21.1', '1.21.11', '26.2', '26.3', '26.4']
+def supportedLoaders = ['fabric', 'neoforge']
+def targetMinecraft = providers.gradleProperty('target_mc').get()
+def targetLoader = providers.gradleProperty('target_loader').get()
+def usesRenderPearl = targetMinecraft in ['26.3', '26.4']
+def isMinecraft26 = targetMinecraft in ['26.2', '26.3', '26.4']
+
+if (!supportedMinecraft.contains(targetMinecraft)) {
+    throw new GradleException("Unsupported target_mc '${targetMinecraft}'. Supported: ${supportedMinecraft}")
+}
+if (!supportedLoaders.contains(targetLoader)) {
+    throw new GradleException("Unsupported target_loader '${targetLoader}'. Supported: ${supportedLoaders}")
+}
+
+// Every target used to share build/classes and build/generated. Gradle could
+// then consider a task up to date after target_mc changed, or a running dev
+// client could lazily load a class rewritten for another Minecraft version.
+// Keep the complete output graph isolated by loader and game version.
+layout.buildDirectory.set(layout.projectDirectory.dir(
+        "build/${targetLoader}-mc${targetMinecraft}"))
+
+def targetFile = file("versions/${targetMinecraft}.properties")
+def target = new Properties()
+targetFile.withInputStream { target.load(it) }
+
+group = property('maven_group')
+version = "${property('mod_version')}+${targetLoader}-mc${targetMinecraft}"
+base.archivesName = property('mod_id')
+
+java {
+    // Minecraft 26.x requires Java 25; older targets retain their own release.
+    toolchain.languageVersion = JavaLanguageVersion.of(target.getProperty('java_version') as int)
+    withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = target.getProperty('java_version') as int
+}
+tasks.named('sourcesJar').configure {
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://maven.fabricmc.net/' }
+    maven { url = 'https://maven.neoforged.net/releases/' }
+    maven { url = 'https://maven.sinytra.org/' }
+    exclusiveContent {
+        forRepository { maven { url = 'https://maven.shedaniel.me/' } }
+        filter { includeGroup 'me.shedaniel.cloth' }
+    }
+    exclusiveContent {
+        forRepository { maven { url = 'https://maven.zigythebird.com/releases' } }
+        filter { includeGroup 'com.zigythebird.playeranim' }
+    }
+    exclusiveContent {
+        forRepository { maven { url = 'https://maven.terraformersmc.com/releases' } }
+        filter { includeGroup 'com.terraformersmc' }
+    }
+    exclusiveContent {
+        forRepository { maven { url = 'https://api.modrinth.com/maven' } }
+        filter { includeGroup 'maven.modrinth' }
+    }
+}
+
+loom {
+    silentMojangMappingsLicense()
+    if (isMinecraft26) {
+        noIntermediateMappings()
+    }
+    if (targetLoader == 'fabric') {
+        splitEnvironmentSourceSets()
+    }
+    mods {
+        if (targetLoader == 'fabric') {
+            vivid_move {
+                sourceSet sourceSets.main
+                sourceSet sourceSets.client
+            }
+        } else {
+            // NeoForge Loom creates this entry automatically during plugin
+            // application. Rebind it instead of adding a second mod entry;
+            // otherwise the default keeps pre-isolation build/classes and
+            // build/resources paths in MOD_CLASSES.
+            main {
+                sourceSet sourceSets.main
+            }
+        }
+    }
+    runs {
+        client { client(); runDir "run/${targetLoader}-${targetMinecraft}/client" }
+        server { server(); runDir "run/${targetLoader}-${targetMinecraft}/server" }
+    }
+}
+
+sourceSets {
+    main {
+        java.srcDirs = ['common/src/main/java', "${targetLoader}/src/main/java"]
+        resources.srcDirs = ['common/src/main/resources', "${targetLoader}/src/main/resources"]
+        if (targetLoader == 'neoforge' && targetMinecraft == '1.21.1') {
+            java.srcDirs += ['common/src/client/java']
+            resources.srcDirs += ['common/src/client/resources']
+        } else if (targetLoader == 'neoforge') {
+            java.srcDirs += ['common/src/client/java']
+            resources.srcDirs += ['common/src/client/resources']
+        }
+    }
+}
+if (targetLoader == 'fabric') {
+    sourceSets.client {
+        java.srcDirs = ['common/src/client/java', "${targetLoader}/src/client/java"]
+        resources.srcDirs = ['common/src/client/resources', "${targetLoader}/src/client/resources"]
+    }
+}
+
+// 1.20.1's immediate-mode VertexConsumer still uses the pre-1.21 method names.
+// Keep the visual feature on that target through its narrow renderer adapter.
+if (targetMinecraft == '1.20.1') {
+    def legacyClientSources = sourceSets[targetLoader == 'fabric' ? 'client' : 'main'].java
+    legacyClientSources.exclude('**/mixin/BloodiedItemRendererMixin.java')
+    legacyClientSources.srcDir('versions/1.20.1/client/java')
+    def legacyClientResources = tasks.named(
+            targetLoader == 'fabric' ? 'processClientResources' : 'processResources')
+    legacyClientResources.configure {
+        inputs.property('vividMoveClientMixinCompatibility', 'JAVA_17')
+        inputs.property('vividMoveBloodItemMixin', 'BloodiedItemRenderer1201Mixin')
+        // This config is shared with 1.21.1 in source, but Mixin must not be
+        // told to require Java 21 when the 1.20.1 artifact targets Java 17.
+        filesMatching('vivid_move.client.mixins.json') {
+            filter { line -> line.replace('"compatibilityLevel": "JAVA_21"',
+                    '"compatibilityLevel": "JAVA_17"') }
+        }
+        filesMatching('vivid_move.blood.mixins.json') {
+            filter { line -> line.replace('BloodiedItemRendererMixin', 'BloodiedItemRenderer1201Mixin') }
+        }
+    }
+}
+
+// NeoForge 1.21.1 patches HumanoidArmorLayer with a different JVM method
+// shape. Keeping loader-specific mixins avoids Mixin validating a callback
+// descriptor from the other loader during startup.
+if (targetLoader == 'neoforge' && targetMinecraft == '1.21.1') {
+    sourceSets.main.java.exclude('**/mixin/HumanoidArmorLayerMixin.java')
+    sourceSets.main.java.srcDir('versions/1.21.1/neoforge/java')
+    tasks.named('processResources').configure {
+        filesMatching('vivid_move.blood.mixins.json') {
+            filter { line -> line.replace('HumanoidArmorLayerMixin', 'HumanoidArmorLayerNeoForgeMixin') }
+        }
+    }
+}
+
+// Mojang renamed ResourceLocation to Identifier and modernized a few server
+// accessors in 1.21.11. Keep one reviewed source tree and generate the narrow
+// name-compatible view consumed by that target instead of forking gameplay.
+if (targetMinecraft in ['1.21.11', '26.2', '26.3', '26.4']) {
+    def modernSourceVersion = usesRenderPearl ? '26.2' : targetMinecraft
+    if (targetLoader == 'fabric') {
+        sourceSets.client.resources.setSrcDirs(["versions/${modernSourceVersion}/client/resources",
+                                                'common/src/client/resources',
+                                                'fabric/src/client/resources'])
+        tasks.named('processClientResources').configure {
+            duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+        }
+    } else {
+        sourceSets.main.resources.setSrcDirs(["versions/${modernSourceVersion}/client/resources",
+                                              'common/src/main/resources',
+                                              'neoforge/src/main/resources',
+                                              'common/src/client/resources'])
+        tasks.named('processResources').configure {
+            duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+        }
+    }
+    def rewrite12111 = { String line ->
+        def rewritten = line.replace('ResourceLocation', 'Identifier')
+                .replace('net.minecraft.world.item.UseAnim', 'net.minecraft.world.item.ItemUseAnimation')
+                .replace('net.minecraft.world.entity.projectile.AbstractArrow',
+                        'net.minecraft.world.entity.projectile.arrow.AbstractArrow')
+                .replace('net.minecraft.world.entity.projectile.ThrownTrident',
+                        'net.minecraft.world.entity.projectile.arrow.ThrownTrident')
+                .replace('net.minecraft.world.entity.vehicle.Boat',
+                        'net.minecraft.world.entity.vehicle.boat.AbstractBoat')
+                .replace('net.minecraft.world.entity.vehicle.AbstractMinecart',
+                        'net.minecraft.world.entity.vehicle.minecart.AbstractMinecart')
+                .replace('standAngles.getX()', 'standAngles.x()')
+                .replace('standAngles.getY()', 'standAngles.y()')
+                .replace('standAngles.getZ()', 'standAngles.z()')
+                .replace('vividMove$levelEvent(net.minecraft.world.entity.player.Player source',
+                        'vividMove$levelEvent(net.minecraft.world.entity.Entity source')
+                .replace('serverLevel()', 'level()')
+                .replace('client.getModelManager().getAtlas(TextureAtlas.LOCATION_BLOCKS)',
+                        'client.getAtlasManager().getAtlasOrThrow(net.minecraft.data.AtlasIds.BLOCKS)')
+                .replace('getGameProfile().getName()', 'getGameProfile().name()')
+                .replace('getTimer().getGameTimeDeltaPartialTick(false)',
+                        'getDeltaTracker().getGameTimeDeltaPartialTick(false)')
+                .replace('client.getWindow().getWindow()', 'client.getWindow().handle()')
+                .replace('player.getInventory().selected', 'player.getInventory().getSelectedSlot()')
+                .replace('.getItem().canAttackBlock(state, client.level, pos, client.player)',
+                        '.canDestroyBlock(state, client.level, pos, client.player)')
+                .replace('local.input.up', 'local.input.keyPresses.forward()')
+                .replace('local.input.down', 'local.input.keyPresses.backward()')
+                .replace('local.input.left', 'local.input.keyPresses.left()')
+                .replace('local.input.right', 'local.input.keyPresses.right()')
+                .replace('local.input.jumping', 'local.input.keyPresses.jump()')
+                .replace('local.input.shiftKeyDown', 'local.input.keyPresses.shift()')
+                .replace('getMainCamera().getPosition()', 'getMainCamera().position()')
+                .replace('.level().isClientSide', '.level().isClientSide()')
+                .replace('getSkin().texture()', 'getSkin().body().texturePath()')
+                .replace('import net.minecraft.world.item.ArmorItem;', '')
+                .replace('stack.getItem() instanceof ArmorItem',
+                        'stack.get(net.minecraft.core.component.DataComponents.EQUIPPABLE) != null')
+                .replace('image.getPixelRGBA(', 'image.getPixel(')
+                .replace('image.setPixelRGBA(', 'image.setPixel(')
+                .replace('new DynamicTexture(image)',
+                        'new DynamicTexture(() -> "vivid_move/blood", image)')
+                .replace('NATIVE_PIXELS_ARE_ARGB = false', 'NATIVE_PIXELS_ARE_ARGB = true')
+                .replace('MiningBlockFeedbackRenderer.register();', '// mining feedback renderer is installed by the modern render pipeline')
+                .replace('NeoForge.EVENT_BUS.addListener(MiningBlockFeedbackRenderer::render);',
+                        '// mining feedback renderer is installed by the modern render pipeline')
+                .replace('player.sweepAttack();', '// sweeping particles are emitted by the 1.21.11 attack pipeline')
+                .replace('target.hurt(source, damage)', 'target.hurtServer(player.level(), source, damage)')
+                .replace('AttackDebugRenderer.register();', '// debug renderer is provided by the platform render pipeline')
+                .replace('"category.vivid_move"));',
+                        'net.minecraft.client.KeyMapping.Category.register(net.minecraft.resources.Identifier.fromNamespaceAndPath("vivid_move", "controls"))));')
+                .replace('source.hasPermission(2)',
+                        'source.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER)')
+                .replace('createCommandSourceStack().hasPermission(2)',
+                        'createCommandSourceStack().permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER)')
+                .replace('player.getServer()', 'player.level().getServer()')
+                .replace('FMLEnvironment.dist.isClient()', 'FMLEnvironment.getDist().isClient()')
+                .replace('net.neoforged.neoforge.event.AddReloadListenerEvent',
+                        'net.neoforged.neoforge.event.AddServerReloadListenersEvent')
+                .replace('AddReloadListenerEvent event', 'AddServerReloadListenersEvent event')
+                .replace('event.addListener(WeaponAttackManager.INSTANCE);',
+                        'event.addListener(net.minecraft.resources.Identifier.fromNamespaceAndPath("vivid_move", "weapon_attacks"), WeaponAttackManager.INSTANCE);')
+                .replace('PacketDistributor.sendToServer(payload);',
+                        'net.neoforged.neoforge.client.network.ClientPacketDistributor.sendToServer(payload);')
+                .replace('org.lwjgl.glfw.GLFW.GLFW_KEY_V, "category.vivid_move");',
+                        'org.lwjgl.glfw.GLFW.GLFW_KEY_V, net.minecraft.client.KeyMapping.Category.register(net.minecraft.resources.Identifier.fromNamespaceAndPath("vivid_move", "controls")));')
+                .replace('org.lwjgl.glfw.GLFW.GLFW_KEY_UNKNOWN, "category.vivid_move");',
+                        'org.lwjgl.glfw.GLFW.GLFW_KEY_UNKNOWN, net.minecraft.client.KeyMapping.Category.register(net.minecraft.resources.Identifier.fromNamespaceAndPath("vivid_move", "controls")));')
+                .replace('private static final String KEY_CATEGORY = "category.vivid_move";',
+                        'private static final net.minecraft.client.KeyMapping.Category KEY_CATEGORY = net.minecraft.client.KeyMapping.Category.register(net.minecraft.resources.Identifier.fromNamespaceAndPath("vivid_move", "controls"));')
+        if (isMinecraft26) {
+            rewritten = rewritten
+                    // ChestRenderer submits a sprite id and getter from 26.2 onwards.
+                    .replace('Lnet/minecraft/client/renderer/rendertype/RenderType;IIILnet/minecraft/client/renderer/texture/TextureAtlasSprite;ILnet/minecraft/client/renderer/feature/ModelFeatureRenderer$CrumblingOverlay;)V',
+                            usesRenderPearl ? 'IIILnet/minecraft/client/resources/model/sprite/SpriteId;Lnet/minecraft/client/resources/model/sprite/SpriteGetter;I)V'
+                                    : 'IIILnet/minecraft/client/resources/model/sprite/SpriteId;Lnet/minecraft/client/resources/model/sprite/SpriteGetter;ILnet/minecraft/client/renderer/feature/ModelFeatureRenderer$CrumblingOverlay;)V')
+                    .replace('PayloadTypeRegistry.playC2S()', 'PayloadTypeRegistry.serverboundPlay()')
+                    .replace('PayloadTypeRegistry.playS2C()', 'PayloadTypeRegistry.clientboundPlay()')
+                    .replace('net.minecraft.util.Mth.sin(yaw), -net.minecraft.util.Mth.cos(yaw));',
+                            'net.minecraft.util.Mth.sin(yaw), -net.minecraft.util.Mth.cos(yaw), player.damageSources().playerAttack(player), attack.damageForCharge(effectiveHeldTicks) * cooldownDamageScale * penetrationScale);')
+                    .replace('net.fabricmc.fabric.api.client.keybinding.v1',
+                            'net.fabricmc.fabric.api.client.keymapping.v1')
+                    .replace('KeyBindingHelper', 'KeyMappingHelper')
+                    .replace('ParticleFactoryRegistry', 'ParticleProviderRegistry')
+                    .replace('net.minecraft.client.renderer.state.CameraRenderState',
+                            'net.minecraft.client.renderer.state.level.CameraRenderState')
+                    // Mixin selectors are JVM descriptors, not Java imports.
+                    .replace('net/minecraft/client/renderer/state/CameraRenderState',
+                            'net/minecraft/client/renderer/state/level/CameraRenderState')
+                    .replace('net.minecraft.client.renderer.state.QuadParticleRenderState',
+                            'net.minecraft.client.renderer.state.level.QuadParticleRenderState')
+                    .replace('net.minecraft.client.gui.GuiGraphics',
+                            'net.minecraft.client.gui.GuiGraphicsExtractor')
+                    .replace('GuiGraphics graphics', 'GuiGraphicsExtractor graphics')
+                    .replace('void render(GuiGraphicsExtractor graphics,',
+                            'void extractRenderState(GuiGraphicsExtractor graphics,')
+                    .replace('super.render(graphics,', 'super.extractRenderState(graphics,')
+                    .replace('graphics.drawCenteredString(', 'graphics.centeredText(')
+                    .replace('graphics.drawWordWrap(', 'graphics.textWithWordWrap(')
+                    .replace('minecraft.setScreen(', 'minecraft.gui.setScreen(')
+                    .replace('Minecraft.getInstance().screen', 'Minecraft.getInstance().gui.screen()')
+                    .replace('client.setScreen(', 'client.gui.setScreen(')
+                    .replace('client.screen', 'client.gui.screen()')
+                    .replace('.level().random.', '.level().getRandom().')
+                    .replace('.level.random', '.level.getRandom()')
+                    .replace('level.random', 'level.getRandom()')
+                    .replace('net.minecraft.client.renderer.LevelRenderer.getLightColor(',
+                            'net.minecraft.util.LightCoordsUtil.getLightCoords(')
+                    .replace('net.minecraft.client.renderer.LightTexture.',
+                            'net.minecraft.util.LightCoordsUtil.')
+                    .replace('getLightColor(', 'getLightCoords(')
+                    .replace('getMainCamera()', 'mainCamera()')
+                    .replace('RenderTypes.entityCutoutNoCull(', 'RenderTypes.entityCutout(')
+                    .replace('registerKeyBinding(', 'registerKeyMapping(')
+                    .replace('method = "renderArmWithItem"', 'method = "submitArmWithItem"')
+                    .replace('((com.vividmove.fabric.mixin.LevelRendererInvoker) client.levelRenderer)',
+                            '((com.vividmove.fabric.mixin.LevelExtractorMiningInvoker) client.levelExtractor)')
+                    .replace('manager.get3DTransform(', 'VividMoveAnimations.transformed(manager, ')
+                    .replace('PlayerAnimBone displayed = get3DTransform(input);',
+                            'PlayerAnimBone displayed = transformed(this, input);')
+                    .replace('PlayerAnimBone displayed = get3DTransform(bone);',
+                            'PlayerAnimBone displayed = transformed(this, bone);')
+                    .replace('return bone == null ? null : controller.get3DTransform(bone);',
+                            'if (bone == null) return null; controller.get3DTransform(bone); return bone;')
+                    .replace('    private static com.zigythebird.playeranimcore.bones.PlayerAnimBone posed(',
+                            '    public static PlayerAnimBone transformed(com.zigythebird.playeranimcore.animation.layered.IAnimation animation, PlayerAnimBone bone) { animation.get3DTransform(bone); return bone; }\n\n    private static com.zigythebird.playeranimcore.bones.PlayerAnimBone posed(')
+                    .replace('public PlayerAnimBone get3DTransform(PlayerAnimBone bone)',
+                            'public void get3DTransform(PlayerAnimBone bone)')
+                    .replace('PlayerAnimBone transformed = super.get3DTransform(bone);',
+                            'super.get3DTransform(bone); PlayerAnimBone transformed = bone;')
+                    .replace('return super.get3DTransform(bone);',
+                            'super.get3DTransform(bone); return;')
+                    .replace('if (transformed == null) return null;',
+                            'if (transformed == null) return;')
+                    .replace('return transformed;', 'return;')
+                    .replace('.getPosX()', '.position.x()')
+                    .replace('.getPosY()', '.position.y()')
+                    .replace('.getPosZ()', '.position.z()')
+                    .replace('.getRotX()', '.rotation.x()')
+                    .replace('.getRotY()', '.rotation.y()')
+                    .replace('.getRotZ()', '.rotation.z()')
+                    .replace('.getScaleX()', '.scale.x()')
+                    .replace('.getScaleY()', '.scale.y()')
+                    .replace('.getScaleZ()', '.scale.z()')
+                    .replace('.getBend()', '.bend')
+                    .replace('.setPosX(', '.position.setComponent(0, ')
+                    .replace('.setPosY(', '.position.setComponent(1, ')
+                    .replace('.setPosZ(', '.position.setComponent(2, ')
+                    .replace('.setRotX(', '.rotation.setComponent(0, ')
+                    .replace('.setRotY(', '.rotation.setComponent(1, ')
+                    .replace('.setRotZ(', '.rotation.setComponent(2, ')
+                    .replace('.updatePosition(', '.position.set(')
+                    .replace('.updateRotation(', '.rotation.set(')
+                    .replace('.updateScale(', '.scale.set(')
+                    .replace('.addRot(', '.rotation.add(')
+                    .replace('.mulScale(', '.scale.mul(')
+                    .replace('bone.setBend(bend);', 'bone.bend = bend;')
+        }
+        if (usesRenderPearl) {
+            rewritten = rewritten
+                    .replace('return potSide.orElse(Items.BRICK);',
+                            'return potSide.map(template -> template.item().value()).orElse(Items.BRICK);')
+                    .replace('Optional<Item> potSide', 'Optional<net.minecraft.world.item.ItemStackTemplate> potSide')
+                    .replace('living.hurtMarked = true;', 'living.syncVelocity = true;')
+                    .replace('com.mojang.blaze3d.pipeline.DepthStencilState',
+                            'com.mojang.renderpearl.api.pipeline.DepthStencilState')
+                    .replace('com.mojang.blaze3d.pipeline.ColorTargetState',
+                            'com.mojang.renderpearl.api.pipeline.ColorTargetState')
+                    .replace('com.mojang.blaze3d.pipeline.RenderPipeline',
+                            'com.mojang.renderpearl.api.pipeline.RenderPipeline')
+                    .replace('com.mojang.blaze3d.platform.CompareOp',
+                            'com.mojang.renderpearl.api.pipeline.CompareOp')
+                    .replace('com.mojang.blaze3d.systems.GpuDevice',
+                            'com.mojang.renderpearl.api.device.GpuDevice')
+                    .replace('com.mojang.blaze3d.textures.GpuTextureView',
+                            'com.mojang.renderpearl.api.textures.GpuTextureView')
+                    .replace('com.mojang.blaze3d.textures.GpuTexture',
+                            'com.mojang.renderpearl.api.textures.GpuTexture')
+                    .replace('.mulPose(Axis.', '.rotate(Axis.')
+                    .replace('.mulPose(com.mojang.math.Axis.', '.rotate(com.mojang.math.Axis.')
+                    .replace('poses.mulPose(new Quaternionf()', 'poses.rotate(new Quaternionf()')
+                    .replace('poses.mulPose(rotation);', 'poses.rotate(rotation);')
+                    .replace('targetPoses.mulPose(DeathTiltClient.rotation(',
+                            'targetPoses.rotate(DeathTiltClient.rotation(')
+                    .replace('player.swingingArm', 'VividMoveSwingCompat.hand(player)')
+                    .replace('player.swingTime', 'VividMoveSwingCompat.startTick(player)')
+                    .replace('player.swinging', 'player.isSwinging()')
+                    .replace('client.player.swing(net.minecraft.world.InteractionHand.MAIN_HAND);',
+                            'VividMoveSwingCompat.swing(client.player, net.minecraft.world.InteractionHand.MAIN_HAND);')
+                    .replace('state.attackTime > 0.0F', 'state.swingAnimation > 0.0F')
+                    .replace('state.swingAnimationType == net.minecraft.world.item.SwingAnimationType.STAB',
+                            'state.currentSwing != null && state.currentSwing.animation().type() == net.minecraft.world.item.SwingAnimationType.STAB')
+                    .replace('tool.getItem() instanceof net.minecraft.world.item.AxeItem',
+                            'tool.is(net.minecraft.tags.ItemTags.AXES)')
+                    .replace('tool.getItem() instanceof net.minecraft.world.item.ShovelItem',
+                            'tool.is(net.minecraft.tags.ItemTags.SHOVELS)')
+                    .replace('tool.getItem() instanceof net.minecraft.world.item.HoeItem',
+                            'tool.is(net.minecraft.tags.ItemTags.HOES)')
+                    .replace('boolean held = org.lwjgl.glfw.GLFW.glfwGetMouseButton(',
+                            'boolean held = client.mouseHandler.isLeftPressed(); // SDL mouse state')
+                    .replace('client.getWindow().handle(), org.lwjgl.glfw.GLFW.GLFW_MOUSE_BUTTON_LEFT)',
+                            '// read above from Minecraft MouseHandler')
+                    .replace('== org.lwjgl.glfw.GLFW.GLFW_PRESS;', '// SDL-backed boolean is direct')
+                    .replace('org.lwjgl.glfw.GLFW.GLFW_KEY_V',
+                            'com.mojang.blaze3d.platform.InputConstants.KEY_V')
+                    .replace('org.lwjgl.glfw.GLFW.GLFW_KEY_UNKNOWN',
+                            'com.mojang.blaze3d.platform.InputConstants.UNKNOWN.getValue()')
+                    .replace('@Override public VertexConsumer setUv2(int u, int v) { delegate.setUv2(u, v); return this; }',
+                            '@Override public VertexConsumer setUv2(int u, int v) { delegate.setUv2(u, v); return this; }\n'
+                            + '        @Override public VertexConsumer setUv3(float u, float v) { delegate.setUv3(u, v); return this; }')
+        }
+        if (targetMinecraft == '26.4') {
+            rewritten = rewritten
+                    .replace('net.minecraft.util.Mth.clamp(', 'Math.clamp(')
+                    .replace('Mth.clamp(', 'Math.clamp(')
+                    .replace('client.mouseHandler.isLeftPressed()', 'client.options.keyAttack.isDown()')
+                    .replace('extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick)',
+                            'extractRenderState(GuiGraphicsExtractor graphics)')
+                    .replace('super.extractRenderState(graphics, mouseX, mouseY, partialTick)',
+                            'super.extractRenderState(graphics)')
+                    .replace('QuadInstance captured = new QuadInstance();',
+                            'QuadInstance captured = new QuadInstance();\n        captured.setColor(lighting.getColor());')
+                    .replace('captured.setColor(vertex, lighting.getColor(vertex));',
+                            'captured.setBrightness(vertex, lighting.getBrightness(vertex));')
+                    .replace('SkinPixelSampler.capture(texture.texturePath(), image);',
+                            'com.vividmove.fabric.ClientTextures.capture(texture.texturePath(), image);')
+        }
+        rewritten
+    }
+    def generatedMain = layout.buildDirectory.dir("generated/sources/vividmove12111/main")
+    def generateMain = tasks.register('generate12111MainSources', Sync) {
+        // Sync does not track changes to the filter closure automatically.
+        inputs.file('build.gradle')
+        from('common/src/main/java') {
+            exclude('**/mixin/LevelAttackSoundMixin.java',
+                    '**/mixin/LivingEntityDamageMixin.java')
+        }
+        from("${targetLoader}/src/main/java") {
+            if (targetLoader == 'neoforge') {
+                exclude('**/MiningBlockFeedbackRenderer.java')
+                if (targetMinecraft == '26.4') exclude('**/VividMoveParticleProviders.java')
+            }
+        }
+        if (targetLoader == 'neoforge') {
+            if (targetMinecraft == '26.4') from('versions/26.4/neoforge/java')
+            from('common/src/client/java') {
+                if (targetMinecraft == '26.4') exclude('**/ClientTextures.java')
+                if (isMinecraft26) {
+                    exclude('**/mixin/CameraFreeLookMixin.java', '**/mixin/GameRendererHitFeedbackMixin.java')
+                }
+                if (usesRenderPearl) {
+                    exclude('**/mixin/ProjectileRenderDelayMixin.java',
+                            '**/mixin/LocalPlayerDropMixin.java')
+                }
+                exclude('**/SwordTrailRenderer.java',
+                        '**/mixin/SwordTrailBufferMixin.java',
+                        '**/SwordTrailMaterial.java',
+                        '**/mixin/SwordTrailHandMixin.java',
+                        '**/mixin/TridentTrailMixin.java',
+                        '**/mixin/SwordTrailItemMixin.java',
+                        '**/WhiteSquareParticle.java',
+                        '**/MinecartSparkParticle.java',
+                        '**/ImpactWaveParticle.java',
+                        '**/PlayerEyeRenderLayer.java',
+                        '**/EyeConfigScreen.java',
+                        '**/LegacyPlayerPosePipeline.java',
+                        '**/LegacyHeadRenderOverride.java',
+                        '**/mixin/ModelPartHeadRotationMixin.java',
+                        '**/mixin/PlayerRendererEyeLayerMixin.java',
+                        '**/mixin/HttpTextureSkinMixin.java',
+                        '**/mixin/LivingEntityRendererHeadMixin.java',
+                        '**/mixin/PlayerModelFinalPoseMixin.java',
+                        '**/mixin/HumanoidModelHitReactionMixin.java',
+                        '**/mixin/PunchyPlayerModelMixin.java',
+                        '**/mixin/PunchyArmRendererMixin.java',
+                        '**/mixin/HumanoidModelShieldPoseMixin.java',
+                        '**/mixin/ItemInHandLayerMixin.java',
+                        '**/mixin/HumanoidArmorLayerMixin.java',
+                        '**/mixin/HumanoidArmorEquipAnimationMixin.java',
+                        '**/mixin/ItemInHandRendererFishingMixin.java',
+                        '**/mixin/MiningBlockRenderMixin.java',
+                        '**/mixin/ModelBlockRendererMiningMixin.java',
+                        '**/mixin/MultiPlayerGameModeUseMixin.java',
+                        '**/mixin/MouseHandlerMixin.java',
+                        '**/mixin/BoatPlacementAnimationMixin.java',
+                        '**/mixin/MinecartPlacementAnimationMixin.java')
+                exclude('**/mixin/ItemPickupAnimationMixin.java', '**/mixin/ChestJoinMixin.java',
+                        '**/mixin/DroppedItemPoseMixin.java')
+                exclude('**/mixin/BloodiedLivingEntityRendererMixin.java')
+                exclude('**/mixin/BloodiedItemRendererMixin.java')
+            }
+        }
+        if (targetLoader == 'neoforge') {
+            from('versions/1.21.11/client/java') {
+                if (usesRenderPearl) {
+                    exclude('**/mixin/ItemInHandRendererFishingMixin.java',
+                            '**/mixin/PunchyArmRendererMixin.java',
+                            '**/mixin/SwordTrailHandMixin.java')
+                }
+                if (isMinecraft26) {
+                    exclude('**/mixin/ModernGameRendererElytraFovMixin.java', '**/mixin/SwordTrailItemMixin.java',
+                            '**/mixin/TridentTrailMixin.java', '**/SwordTrailMaterial.java',
+                            '**/PlayerEyeRenderLayer.java', '**/BloodiedItemQueueRenderer.java',
+                            '**/mixin/BloodiedItemLayerRenderStateMixin.java')
+                    exclude('**/mixin/ModelFeatureRendererHitFeedbackMixin.java',
+                            '**/mixin/LevelRendererMiningFeedbackMixin.java',
+                            '**/mixin/ModernMiningBlockRenderMixin.java',
+                            '**/MiningBlockFeedbackRenderer.java')
+                }
+            }
+            if (isMinecraft26) {
+                from('versions/26.2/client/java') {
+                    if (targetMinecraft == '26.4') exclude('**/SwordTrailMaterial.java')
+                    if (usesRenderPearl) {
+                        exclude('**/mixin/SwordTrailItemMixin.java',
+                                '**/mixin/BloodiedItemLayerRenderStateMixin.java')
+                    }
+                }
+            }
+            if (usesRenderPearl) from('versions/26.3/client/java')
+            if (targetMinecraft == '26.4') from('versions/26.4/client/java')
+        }
+        from('versions/1.21.11/main/java')
+        into(generatedMain)
+        include('**/*.java')
+        filter(rewrite12111)
+    }
+    sourceSets.main.java.setSrcDirs([generatedMain])
+    tasks.named('compileJava').configure { dependsOn(generateMain) }
+    tasks.named('sourcesJar').configure { dependsOn(generateMain) }
+    if (targetLoader == 'fabric') {
+        def generatedClient = layout.buildDirectory.dir("generated/sources/vividmove12111/client")
+        def generateClient = tasks.register('generate12111ClientSources', Sync) {
+            inputs.file('build.gradle')
+            from('common/src/client/java') {
+                if (targetMinecraft == '26.4') exclude('**/ClientTextures.java')
+                if (isMinecraft26) {
+                    exclude('**/mixin/CameraFreeLookMixin.java', '**/mixin/GameRendererHitFeedbackMixin.java')
+                }
+                if (usesRenderPearl) {
+                    exclude('**/mixin/ProjectileRenderDelayMixin.java',
+                            '**/mixin/LocalPlayerDropMixin.java')
+                }
+                exclude('**/SwordTrailRenderer.java',
+                        '**/mixin/SwordTrailBufferMixin.java',
+                        '**/SwordTrailMaterial.java',
+                        '**/mixin/SwordTrailHandMixin.java',
+                        '**/mixin/TridentTrailMixin.java',
+                        '**/mixin/SwordTrailItemMixin.java',
+                        '**/WhiteSquareParticle.java',
+                        '**/MinecartSparkParticle.java',
+                        '**/ImpactWaveParticle.java',
+                        '**/PlayerEyeRenderLayer.java',
+                        '**/EyeConfigScreen.java',
+                        '**/LegacyPlayerPosePipeline.java',
+                        '**/LegacyHeadRenderOverride.java',
+                        '**/mixin/ModelPartHeadRotationMixin.java',
+                        '**/mixin/PlayerRendererEyeLayerMixin.java',
+                        '**/mixin/HttpTextureSkinMixin.java',
+                        '**/mixin/LivingEntityRendererHeadMixin.java',
+                        '**/mixin/PlayerModelFinalPoseMixin.java',
+                        '**/mixin/HumanoidModelHitReactionMixin.java',
+                        '**/mixin/PunchyPlayerModelMixin.java',
+                        '**/mixin/PunchyArmRendererMixin.java',
+                        '**/mixin/HumanoidModelShieldPoseMixin.java',
+                        '**/mixin/ItemInHandLayerMixin.java',
+                        '**/mixin/HumanoidArmorLayerMixin.java',
+                        '**/mixin/HumanoidArmorEquipAnimationMixin.java',
+                        '**/mixin/ItemInHandRendererFishingMixin.java',
+                        '**/mixin/MiningBlockRenderMixin.java',
+                        '**/mixin/ModelBlockRendererMiningMixin.java',
+                        '**/mixin/MultiPlayerGameModeUseMixin.java')
+                exclude('**/mixin/MouseHandlerMixin.java',
+                        '**/mixin/BoatPlacementAnimationMixin.java',
+                        '**/mixin/MinecartPlacementAnimationMixin.java')
+                exclude('**/mixin/ItemPickupAnimationMixin.java', '**/mixin/ChestJoinMixin.java',
+                        '**/mixin/DroppedItemPoseMixin.java')
+                exclude('**/mixin/BloodiedLivingEntityRendererMixin.java')
+                exclude('**/mixin/BloodiedItemRendererMixin.java')
+            }
+            from('fabric/src/client/java') {
+                exclude('**/AttackDebugRenderer.java', '**/MiningBlockFeedbackRenderer.java')
+            }
+            from('versions/1.21.11/client/java') {
+                if (usesRenderPearl) {
+                    exclude('**/mixin/ItemInHandRendererFishingMixin.java',
+                            '**/mixin/PunchyArmRendererMixin.java',
+                            '**/mixin/SwordTrailHandMixin.java')
+                }
+                if (isMinecraft26) {
+                    exclude('**/mixin/ModernGameRendererElytraFovMixin.java', '**/mixin/SwordTrailItemMixin.java',
+                            '**/mixin/TridentTrailMixin.java', '**/SwordTrailMaterial.java',
+                            '**/PlayerEyeRenderLayer.java', '**/BloodiedItemQueueRenderer.java',
+                            '**/mixin/BloodiedItemLayerRenderStateMixin.java')
+                    exclude('**/mixin/ModelFeatureRendererHitFeedbackMixin.java',
+                            '**/mixin/LevelRendererMiningFeedbackMixin.java',
+                            '**/mixin/ModernMiningBlockRenderMixin.java',
+                            '**/MiningBlockFeedbackRenderer.java')
+                }
+            }
+            if (isMinecraft26) {
+                from('versions/26.2/client/java') {
+                    if (targetMinecraft == '26.4') exclude('**/SwordTrailMaterial.java')
+                    if (usesRenderPearl) {
+                        exclude('**/mixin/SwordTrailItemMixin.java',
+                                '**/mixin/BloodiedItemLayerRenderStateMixin.java')
+                    }
+                }
+            }
+            if (usesRenderPearl) from('versions/26.3/client/java')
+            if (targetMinecraft == '26.4') from('versions/26.4/client/java')
+            into(generatedClient)
+            include('**/*.java')
+            filter(rewrite12111)
+        }
+        sourceSets.client.java.setSrcDirs([generatedClient])
+        tasks.named('compileClientJava').configure { dependsOn(generateClient) }
+        tasks.named('sourcesJar').configure { dependsOn(generateClient) }
+    }
+}
+
+if (usesRenderPearl) {
+    def obsoleteFirstPersonMixins = [
+            'ItemInHandRendererFishingMixin', 'SwordTrailHandMixin'
+    ]
+    tasks.named(targetLoader == 'fabric' ? 'processClientResources' : 'processResources').configure {
+        filesMatching('vivid_move.client.mixins.json') {
+            filter { String line ->
+                obsoleteFirstPersonMixins.any { line.contains("\"${it}\"") } ? null : line
+            }
+        }
+    }
+}
+
+def neoDevJavassist = tasks.register('neoDevJavassist', Jar) {
+    archiveFileName = 'javassist-3.30.2-GA-neoforge-dev.jar'
+    destinationDirectory = layout.buildDirectory.dir('generated/neo-dev-libs')
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from { zipTree(file('libs/javassist-3.30.2-GA.jar')) }
+    exclude 'META-INF/MANIFEST.MF', 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA'
+    manifest {
+        attributes 'Automatic-Module-Name': 'org.javassist', 'FMLModType': 'GAMELIBRARY'
+    }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${targetMinecraft}"
+    if (!isMinecraft26) {
+        mappings loom.officialMojangMappings()
+    }
+
+    if (targetLoader == 'fabric') {
+        def modImplementationConfiguration = isMinecraft26 ? 'implementation' : 'modImplementation'
+        def modCompileOnlyConfiguration = isMinecraft26 ? 'compileOnly' : 'modCompileOnly'
+        add(modImplementationConfiguration, "net.fabricmc:fabric-loader:${target.fabric_loader}")
+        add(modImplementationConfiguration, "net.fabricmc.fabric-api:fabric-api:${target.fabric_api}")
+        add(modImplementationConfiguration, "me.shedaniel.cloth:cloth-config-fabric:${target.cloth_config}")
+        def menu = target.modmenu_artifact ? "maven.modrinth:mOgUt4GM:${target.modmenu_artifact}"
+                : "com.terraformersmc:modmenu:${target.modmenu}"
+        add(modCompileOnlyConfiguration, menu)
+        def localPal = file("libs/PlayerAnimationLibFabric-${target.player_animation_library}.jar")
+        if (localPal.exists()) {
+            modImplementation files(localPal)
+            // Loom does not expand nested JARs from an arbitrary files(...)
+            // dependency in development runs. PAL embeds these two libraries,
+            // so expose them explicitly on the dev runtime classpath.
+            implementation files('libs/mochafloats-4.1.0.jar')
+            implementation files('libs/javassist-3.30.2-GA.jar')
+        } else if (isMinecraft26) {
+            implementation "maven.modrinth:ha1mEyJS:${target.player_animation_library_artifact}"
+        } else {
+            modImplementation("com.zigythebird.playeranim:PlayerAnimationLibFabric:${target.player_animation_library}") {
+                transitive = false
+            }
+        }
+    } else {
+        // NeoForged published its 1.20.1 line under the legacy Forge artifact;
+        // newer game versions use the dedicated NeoForge coordinate.
+        neoForge(targetMinecraft == '1.20.1'
+                ? "net.neoforged:forge:1.20.1-${target.neoforge}"
+                : "net.neoforged:neoforge:${target.neoforge}")
+        if (target.getProperty('parcool_version_id') != null) {
+            def parCool = "maven.modrinth:Fsvx2bdR:${target.parcool_version_id}"
+            // Compatibility is optional for users, but compile against the
+            // real published mod so API drift is visible during development.
+            modCompileOnly parCool
+            // Opt-in dev runtime used by compatibility startup checks.
+            if (providers.gradleProperty('parcool_runtime').map { it.toBoolean() }.orElse(false).get()) {
+                modLocalRuntime parCool
+            }
+        } else if (providers.gradleProperty('parcool_jar').isPresent()) {
+            // ParCool's 1.21.11 NeoForge branch currently has no published
+            // Maven/Modrinth artifact. Allow its locally built upstream JAR to
+            // participate in the same compile and optional startup checks.
+            def parCool = files(providers.gradleProperty('parcool_jar').get())
+            modCompileOnly parCool
+            if (providers.gradleProperty('parcool_runtime').map { it.toBoolean() }.orElse(false).get()) {
+                modLocalRuntime parCool
+            }
+        }
+        if (isMinecraft26) {
+            implementation "me.shedaniel.cloth:cloth-config-neoforge:${target.cloth_config}"
+        } else {
+            modImplementation "me.shedaniel.cloth:cloth-config-neoforge:${target.cloth_config}"
+        }
+        def localPalNeo = file("libs/PlayerAnimationLibNeo-${target.player_animation_library}.jar")
+        if (localPalNeo.exists()) {
+            modImplementation files(localPalNeo)
+            implementation files('libs/mochafloats-4.1.0.jar')
+            // Loom's remapped local PAL JAR loses JarJar metadata in dev runs.
+            // Mark Javassist as a NeoForge game library so Mocha can see it
+            // through the module layer. Production PAL embeds the original.
+            implementation files(neoDevJavassist)
+        } else if (isMinecraft26) {
+            implementation "maven.modrinth:ha1mEyJS:${target.player_animation_library_artifact}"
+        } else {
+            modImplementation("com.zigythebird.playeranim:PlayerAnimationLibNeo:${target.player_animation_library}") {
+                transitive = false
+            }
+        }
+    }
+}
+
+processResources {
+    def tokens = [
+            mod_id: project.property('mod_id'), mod_name: project.property('mod_name'),
+            mod_version: project.property('mod_version'), mod_license: project.property('mod_license'),
+            mod_authors: project.property('mod_authors'), mod_description: project.property('mod_description'),
+            minecraft_version: targetMinecraft, java_version: target.java_version,
+            // 26.x's mod list uses iconFile for square artwork; older mod lists
+            // only read logoFile. Do not emit the deprecated key on 26.x.
+            mod_logo_property: isMinecraft26 ? 'iconFile' : 'logoFile',
+            fabric_loader: target.fabric_loader, cloth_config: target.cloth_config,
+            player_animation_library: target.player_animation_library,
+            neoforge_loader_range: target.neoforge_loader_range
+    ]
+    inputs.properties(tokens)
+    filesMatching(['fabric.mod.json', 'META-INF/neoforge.mods.toml']) { expand(tokens) }
+    // Pack metadata must match the selected game and pack type. The source
+    // files use 1.21.1's formats; modern Minecraft uses major/minor ranges.
+    def packFormats = [
+            '1.20.1': [resource: 15, data: 15],
+            '1.21.1': [resource: 34, data: 48],
+            '1.21.11': [resource: [75, 0], data: [94, 1]],
+            '26.2': [resource: [88, 0], data: [107, 1]],
+            '26.3': [resource: [97, 1], data: [121, 0]],
+            '26.4': [resource: [104, 0], data: [129, 0]]
+    ][targetMinecraft]
+    inputs.property('builtInPackFormats', packFormats)
+    filesMatching('resourcepacks/**/pack.mcmeta') {
+        def format = path.contains('vivid_move_combat/') ? packFormats.data : packFormats.resource
+        filter { String line ->
+            if (!line.trim().startsWith('"pack_format":')) return line
+            if (format instanceof List) {
+                def range = JsonOutput.toJson(format)
+                return "    \"min_format\": ${range}, \"max_format\": ${range},"
+            }
+            return "    \"pack_format\": ${format},"
+        }
+    }
+}
+
+def verifyMixinConfigs = tasks.register('verifyMixinConfigs') {
+    group = 'verification'
+    description = 'Checks that every packaged mixin config is present, valid, and points at packaged classes.'
+    dependsOn tasks.named('jar')
+    doLast {
+        def archive = tasks.named('jar').get().archiveFile.get().asFile
+        def names = ['vivid_move.mixins.json', 'vivid_move.client.mixins.json',
+                     'vivid_move.blood.mixins.json']
+        def parsed = [:]
+        def zip = new java.util.zip.ZipFile(archive)
+        try {
+            names.each { name ->
+                def entry = zip.getEntry(name)
+                if (entry == null) throw new GradleException("${name} is missing from ${archive.name}")
+                parsed[name] = new JsonSlurper().parse(zip.getInputStream(entry))
+            }
+
+            def blood = parsed['vivid_move.blood.mixins.json']
+            if (blood.required != false || blood.injectors?.defaultRequire != 0) {
+                throw new GradleException('Blood mixins must remain optional with defaultRequire=0')
+            }
+            def expectedBloodItem = targetMinecraft == '1.20.1' ? 'BloodiedItemRenderer1201Mixin'
+                    : targetMinecraft == '1.21.1' ? 'BloodiedItemRendererMixin'
+                    : 'BloodiedItemLayerRenderStateMixin'
+            if (!blood.client.contains(expectedBloodItem)) {
+                throw new GradleException("Blood config did not select ${expectedBloodItem}")
+            }
+            def expectedArmor = targetLoader == 'neoforge' && targetMinecraft == '1.21.1'
+                    ? 'HumanoidArmorLayerNeoForgeMixin' : (targetMinecraft in ['1.20.1', '1.21.1'])
+                    ? 'HumanoidArmorLayerMixin' : 'BloodiedEquipmentLayerRendererMixin'
+            if (!blood.client.contains(expectedArmor)) {
+                throw new GradleException("Blood config did not select ${expectedArmor}")
+            }
+
+            parsed.each { name, config ->
+                def entries = []
+                entries.addAll(config.mixins ?: [])
+                entries.addAll(config.client ?: [])
+                entries.addAll(config.server ?: [])
+                entries.each { mixin ->
+                    def classEntry = config.package.replace('.', '/') + '/' + mixin.replace('.', '/') + '.class'
+                    if (zip.getEntry(classEntry) == null) {
+                        throw new GradleException("${name} lists missing class ${classEntry}")
+                    }
+                }
+            }
+
+            if (targetLoader == 'fabric') {
+                def manifest = new JsonSlurper().parse(zip.getInputStream(zip.getEntry('fabric.mod.json')))
+                def configured = manifest.mixins.collect { it instanceof Map ? it.config : it }
+                names.each { name ->
+                    if (!configured.contains(name)) {
+                        throw new GradleException("fabric.mod.json does not register ${name}")
+                    }
+                }
+            } else {
+                def manifestEntry = zip.getEntry('META-INF/neoforge.mods.toml')
+                if (manifestEntry == null) throw new GradleException('NeoForge manifest is missing')
+                def manifest = zip.getInputStream(manifestEntry).getText('UTF-8')
+                names.each { name ->
+                    if (!manifest.contains("config=\"${name}\"")) {
+                        throw new GradleException("neoforge.mods.toml does not register ${name}")
+                    }
+                }
+            }
+        } finally {
+            zip.close()
+        }
+    }
+}
+tasks.named('check').configure { dependsOn verifyMixinConfigs }
+
+def verifyParCoolApi = tasks.register('verifyParCoolApi') {
+    group = 'verification'
+    description = 'Checks that the optional ParCool compile dependency exposes a supported animation API.'
+    onlyIf {
+        targetLoader == 'neoforge' && (target.getProperty('parcool_version_id') != null
+                || providers.gradleProperty('parcool_jar').isPresent())
+    }
+    doLast {
+        def modernPath = 'com/alrex/parcool/common/attachment/client/Animation.class'
+        def legacyPath = 'com/alrex/parcool/client/animation/system/IPlayerAnimatorHolder.class'
+        def matched = false
+        configurations.compileClasspath.files.findAll { it.isFile() && it.name.endsWith('.jar') }.each { archive ->
+            def zip = new java.util.zip.ZipFile(archive)
+            try {
+                def modern = zip.getEntry(modernPath)
+                def legacy = zip.getEntry(legacyPath)
+                if (modern != null) {
+                    def constants = new String(zip.getInputStream(modern).bytes,
+                            java.nio.charset.StandardCharsets.ISO_8859_1)
+                    if (!constants.contains('hasAnimator') || !constants.contains('get')) {
+                        throw new GradleException("${archive.name} has an unsupported ParCool attachment API")
+                    }
+                    matched = true
+                } else if (legacy != null) {
+                    def constants = new String(zip.getInputStream(legacy).bytes,
+                            java.nio.charset.StandardCharsets.ISO_8859_1)
+                    if (!constants.contains('getParCoolPlayerAnimator')) {
+                        throw new GradleException("${archive.name} has an unsupported ParCool PlayerAnimator API")
+                    }
+                    matched = true
+                }
+            } finally {
+                zip.close()
+            }
+        }
+        if (!matched) {
+            throw new GradleException('The ParCool compile dependency was not found on compileClasspath')
+        }
+    }
+}
+tasks.named('check').configure { dependsOn verifyParCoolApi }
+
+def verifyMixinConfigMatrix = tasks.register('verifyMixinConfigMatrix') {
+    group = 'verification'
+    description = 'Audits source mixin configs and loader registration for every supported build target.'
+    doLast {
+        def fabricManifest = new JsonSlurper().parse(file('fabric/src/main/resources/fabric.mod.json'))
+        def fabricConfigs = fabricManifest.mixins.collect { it instanceof Map ? it.config : it }
+        def neoManifest = file('neoforge/src/main/resources/META-INF/neoforge.mods.toml').getText('UTF-8')
+        def requiredConfigs = ['vivid_move.mixins.json', 'vivid_move.client.mixins.json',
+                               'vivid_move.blood.mixins.json']
+        requiredConfigs.each { name ->
+            if (!fabricConfigs.contains(name)) {
+                throw new GradleException("Fabric does not register ${name}")
+            }
+            if (!neoManifest.contains("config=\"${name}\"")) {
+                throw new GradleException("NeoForge does not register ${name}")
+            }
+        }
+
+        supportedMinecraft.each { minecraftVersion ->
+            def modern = minecraftVersion in ['1.21.11', '26.2', '26.3', '26.4']
+            def modernSourceVersion = minecraftVersion in ['26.3', '26.4'] ? '26.2' : minecraftVersion
+            def clientFile = file(modern
+                    ? "versions/${modernSourceVersion}/client/resources/vivid_move.client.mixins.json"
+                    : 'common/src/client/resources/vivid_move.client.mixins.json')
+            def bloodFile = file(modern
+                    ? "versions/${modernSourceVersion}/client/resources/vivid_move.blood.mixins.json"
+                    : 'common/src/client/resources/vivid_move.blood.mixins.json')
+            def client = new JsonSlurper().parse(clientFile)
+            def blood = new JsonSlurper().parse(bloodFile)
+            def expectedJava = "JAVA_${file("versions/${minecraftVersion}.properties").withInputStream {
+                def properties = new Properties()
+                properties.load(it)
+                properties.getProperty('java_version')
+            }}"
+            // 1.20.1 receives this one deliberate processResources rewrite.
+            def packagedClientJava = minecraftVersion == '1.20.1'
+                    ? client.compatibilityLevel.replace('JAVA_21', 'JAVA_17')
+                    : client.compatibilityLevel
+            if (packagedClientJava != expectedJava) {
+                throw new GradleException("${minecraftVersion} client mixins use ${packagedClientJava}, expected ${expectedJava}")
+            }
+            def bloodJava = (blood.compatibilityLevel - 'JAVA_') as int
+            def targetJava = (expectedJava - 'JAVA_') as int
+            if (bloodJava > targetJava || blood.required != false
+                    || blood.injectors?.defaultRequire != 0) {
+                throw new GradleException("${minecraftVersion} blood mixins are not fail-safe for ${expectedJava}")
+            }
+
+            supportedLoaders.each { loader ->
+                def bloodMixins = new ArrayList(blood.client)
+                if (minecraftVersion == '1.20.1') {
+                    bloodMixins = bloodMixins.collect {
+                        it == 'BloodiedItemRendererMixin' ? 'BloodiedItemRenderer1201Mixin' : it
+                    }
+                }
+                if (minecraftVersion == '1.21.1' && loader == 'neoforge') {
+                    bloodMixins = bloodMixins.collect {
+                        it == 'HumanoidArmorLayerMixin' ? 'HumanoidArmorLayerNeoForgeMixin' : it
+                    }
+                }
+                def expectedItem = minecraftVersion == '1.20.1' ? 'BloodiedItemRenderer1201Mixin'
+                        : minecraftVersion == '1.21.1' ? 'BloodiedItemRendererMixin'
+                        : 'BloodiedItemLayerRenderStateMixin'
+                def expectedArmor = minecraftVersion == '1.21.1' && loader == 'neoforge'
+                        ? 'HumanoidArmorLayerNeoForgeMixin'
+                        : modern ? 'BloodiedEquipmentLayerRendererMixin' : 'HumanoidArmorLayerMixin'
+                if (!bloodMixins.contains(expectedItem) || !bloodMixins.contains(expectedArmor)) {
+                    throw new GradleException("${loader} ${minecraftVersion} selected the wrong blood renderer mixins")
+                }
+            }
+        }
+    }
+}
+tasks.named('check').configure { dependsOn verifyMixinConfigMatrix }
+
+tasks.register('printTarget') {
+    doLast { println JsonOutput.prettyPrint(JsonOutput.toJson([minecraft: targetMinecraft, loader: targetLoader, java: target.java_version])) }
+}
+
+if (targetMinecraft in ['1.21.1', '1.21.11']) {
+    sourceSets {
+        trailTest {
+            java.srcDirs = ["versions/${targetMinecraft}/test/java"]
+            compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+            runtimeClasspath += sourceSets.main.runtimeClasspath
+            if (targetLoader == 'fabric') {
+                compileClasspath += sourceSets.client.output + sourceSets.client.compileClasspath
+                runtimeClasspath += sourceSets.client.runtimeClasspath
+            }
+        }
+    }
+    def verifySwordTrailBuffer = tasks.register('verifySwordTrailBuffer', JavaExec) {
+        group = 'verification'
+        description = 'Checks trail layer ordering against the selected game classes.'
+        dependsOn tasks.named('trailTestClasses')
+        classpath = sourceSets.trailTest.runtimeClasspath
+        mainClass = 'com.vividmove.fabric.SwordTrailBufferTest'
+        args targetLoader
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    }
+    tasks.named('check').configure { dependsOn verifySwordTrailBuffer }
+}
+
+// The bytecode-heavy rendering fixtures currently encode 26.2 constructor and
+// pipeline layouts. Keep them scoped there; 26.3 is covered by compilation,
+// mixin/config validation, archive checks, and in-game startup verification.
+if (targetMinecraft == '26.2') {
+    sourceSets {
+        miningTest {
+            java.srcDirs = ['versions/26.2/test/java']
+            compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+            runtimeClasspath += sourceSets.main.runtimeClasspath
+            if (targetLoader == 'fabric') {
+                compileClasspath += sourceSets.client.output + sourceSets.client.compileClasspath
+                runtimeClasspath += sourceSets.client.runtimeClasspath
+            }
+        }
+    }
+    def verifyMiningFeedback = tasks.register('verifyMiningFeedback', JavaExec) {
+        group = 'verification'
+        description = 'Checks mining transforms and deferred submissions against the selected 26.x game classes.'
+        dependsOn tasks.named('miningTestClasses')
+        classpath = sourceSets.miningTest.runtimeClasspath
+        mainClass = 'com.vividmove.fabric.MiningBlockFeedbackTest'
+        args targetLoader
+        javaLauncher = javaToolchains.launcherFor {
+            languageVersion = JavaLanguageVersion.of(25)
+        }
+    }
+    tasks.named('check').configure { dependsOn verifyMiningFeedback }
+    def verifyItemAnimationConfig = tasks.register('verifyItemAnimationConfig', JavaExec) {
+        group = 'verification'
+        description = 'Checks item-scale config persistence and held-item transforms.'
+        dependsOn tasks.named('miningTestClasses')
+        // Standalone tests do not have a loader to discover PAL's nested jars.
+        // Use its bundled Mocha 5 before the legacy compile-time Mocha 4 shim.
+        def palNestedLibraries = providers.provider {
+            def pal = configurations.runtimeClasspath.files.find {
+                it.name == "ha1mEyJS-${target.player_animation_library_artifact}.jar"
+                        || it.name.startsWith('PlayerAnimationLib')
+            }
+            if (pal == null) throw new GradleException('PAL runtime was not found for item animation tests')
+            zipTree(pal).matching { include 'META-INF/jars/*.jar' }.files
+        }
+        classpath = files(palNestedLibraries) + sourceSets.miningTest.runtimeClasspath
+        mainClass = 'com.vividmove.fabric.ItemAnimationConfigTest'
+        args targetLoader
+        // Never load or overwrite the user's development-client config.
+        def testDirectory = layout.buildDirectory.dir('test-runs/item-animation-config')
+        workingDir testDirectory
+        doFirst { testDirectory.get().asFile.mkdirs() }
+        javaLauncher = javaToolchains.launcherFor {
+            languageVersion = JavaLanguageVersion.of(25)
+        }
+    }
+    tasks.named('check').configure { dependsOn verifyItemAnimationConfig }
+    // Component codecs initialize game registries; standalone NeoForge cannot
+    // bootstrap them without FML. Archive checks still cover both loaders.
+    if (targetLoader == 'fabric') {
+        def verifyBuiltInPackMetadata = tasks.register('verifyBuiltInPackMetadata', JavaExec) {
+            group = 'verification'
+            description = 'Decodes built-in pack metadata using Minecraft resource and data pack codecs.'
+            dependsOn tasks.named('miningTestClasses')
+            classpath = sourceSets.miningTest.runtimeClasspath
+            mainClass = 'com.vividmove.fabric.BuiltInPackMetadataTest'
+            javaLauncher = javaToolchains.launcherFor {
+                languageVersion = JavaLanguageVersion.of(25)
+            }
+        }
+        tasks.named('check').configure { dependsOn verifyBuiltInPackMetadata }
+    }
+}
+
+tasks.register('buildAll') {
+    group = 'build'
+    description = 'Prints the isolated build commands; CI should execute each in a clean Gradle invocation.'
+    doLast {
+        supportedMinecraft.each { mc -> supportedLoaders.each { loader ->
+            println "./gradlew clean build -Ptarget_mc=${mc} -Ptarget_loader=${loader}"
+        }}
+    }
+}

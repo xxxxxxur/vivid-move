@@ -1,0 +1,18 @@
+.gradle/
+build/
+run/
+out/
+.idea/
+*.iml
+
+
+# Local development and generated archives
+.DS_Store
+__pycache__/
+*.pyc
+/logs/
+/releases/
+*.log
+*.bundle
+.env
+.env.*

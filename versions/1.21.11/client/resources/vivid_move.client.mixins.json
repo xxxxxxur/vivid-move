@@ -1,0 +1,61 @@
+{
+  "required": true,
+  "package": "com.vividmove.fabric.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "MinecraftAttackMixin",
+    "WorldMotionMixin",
+    "PotRemovalMixin",
+    "ChestJoinMixin",
+    "DroppedItemPoseMixin",
+    "ArrowImpactParticleMixin",
+    "ProjectileRenderDelayMixin",
+    "ModernItemPickupParticleMixin",
+    "ModernItemPickupParticleInstanceMixin",
+    "ModernItemPickupParticleStateMixin",
+    "MouseHandlerMixin",
+    "ModernBoatPlacementAnimationMixin",
+    "ModernMinecartPlacementAnimationMixin",
+    "CameraFreeLookMixin",
+    "EntityFreeLookTurnMixin",
+    "SkinCustomizationScreenMixin",
+    "HttpTextureSkinMixin",
+    "PunchyArmRendererMixin",
+    "PunchyPlayerModelMixin",
+    "HumanoidModelShieldPoseMixin",
+    "PlayerRendererEyeLayerMixin",
+    "LivingEntityRendererHeadMixin",
+    "PlayerModelFinalPoseMixin",
+    "ModelFeatureRendererHitFeedbackMixin",
+    "ItemInHandLayerMixin",
+    "SwordTrailHandMixin",
+    "SwordTrailItemMixin",
+    "TridentTrailMixin",
+    "SwordTrailSpriteAccessor",
+    "SwordTrailReloadMixin",
+    "FishingHookRendererMixin",
+    "ItemInHandRendererFishingMixin",
+    "HumanoidArmorLayerMixin",
+    "MultiPlayerGameModeUseMixin",
+    "PlayerSpearHitFeedbackMixin",
+    "LivingEntitySpearHitFeedbackMixin",
+    "GameRendererHitFeedbackMixin",
+    "ModernGameRendererElytraFovMixin",
+    "ShieldBlockSoundMixin"
+    ,"RenderSectionRegionMiningMixin"
+    ,"ModernMiningBlockRenderMixin"
+    ,"ModernSodiumLevelSliceMiningMixin"
+    ,"ModernSodiumNeoForgeTextureMixin"
+    ,"ModernSodiumNeoForgeShaderTextureMixin"
+    ,"LevelRendererMiningFeedbackMixin"
+    ,"LevelRendererInvoker"
+    ,"LocalPlayerDropMixin"
+    ,"ClientPacketListenerTeleportMixin"
+    ,"QuadrupedModelAccessor"
+    ,"ModelPartChildrenAccessor"
+    ,"LivingEntityRendererLayerInvoker"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

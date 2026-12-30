@@ -1,0 +1,29 @@
+{
+  "actions": {
+    "trident_slash_left": {
+      "attack_attribute": "slash", "damage_multiplier": 1.0, "knockback_multiplier": 1.1,
+      "range": 1.1, "arc_degrees": 85.0, "max_targets": 7,
+      "charge_freeze_tick": 1, "charge_ticks": 12, "charged_damage_multiplier": 1.5
+    },
+    "trident_slash_right": {
+      "attack_attribute": "slash", "damage_multiplier": 1.0, "knockback_multiplier": 1.1,
+      "range": 1.1, "arc_degrees": 85.0, "max_targets": 7,
+      "charge_freeze_tick": 1, "charge_ticks": 12, "charged_damage_multiplier": 1.5
+    },
+    "trident_thrust": {
+      "attack_attribute": "slash", "damage_multiplier": 1.1, "knockback_multiplier": 1.65,
+      "range": 1.0, "arc_degrees": 100.0, "max_targets": 8,
+      "charge_freeze_tick": 1, "charge_ticks": 13, "charged_damage_multiplier": 1.6
+    },
+    "trident_uppercut": {
+      "attack_attribute": "slash", "damage_multiplier": 1.05, "knockback_multiplier": 1.2,
+      "vertical_knockback": 0.25, "range": 1.0, "arc_degrees": 65.0, "max_targets": 6,
+      "charge_freeze_tick": 1, "charge_ticks": 14, "charged_damage_multiplier": 1.55
+    },
+    "trident_forward_smash": {
+      "attack_attribute": "pierce", "damage_multiplier": 1.25, "knockback_multiplier": 1.0,
+      "range": 1.2, "arc_degrees": 28.0, "max_targets": 3,
+      "charge_freeze_tick": 1, "charge_ticks": 16, "charged_damage_multiplier": 1.7
+    }
+  }
+}

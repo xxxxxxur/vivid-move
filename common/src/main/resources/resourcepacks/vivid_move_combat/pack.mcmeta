@@ -1,0 +1,9 @@
+{
+  "pack": {
+    "pack_format": 48,
+    "description": {
+      "translate": "pack.vivid_move.combat.description",
+      "fallback": "Default attack actions and weapon definitions for Vivid Move."
+    }
+  }
+}

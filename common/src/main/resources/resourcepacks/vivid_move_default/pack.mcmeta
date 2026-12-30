@@ -1,0 +1,9 @@
+{
+  "pack": {
+    "pack_format": 34,
+    "description": {
+      "translate": "pack.vivid_move.default.description",
+      "fallback": "Expressive player animations, animated eyes, and visual effects."
+    }
+  }
+}

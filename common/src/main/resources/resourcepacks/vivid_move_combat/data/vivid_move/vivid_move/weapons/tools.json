@@ -1,0 +1,11 @@
+{
+  "tag": "#vivid_move:animated_tools",
+  "default_attack_attribute": "blunt",
+  "attacks": {
+    "thrust": "vivid_move:tool_thrust",
+    "uppercut": "vivid_move:tool_uppercut",
+    "smash": "vivid_move:tool_smash",
+    "sweep_left": "vivid_move:tool_slash_left",
+    "sweep_right": "vivid_move:tool_slash_right"
+  }
+}
